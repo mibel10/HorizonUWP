@@ -7,3 +7,5 @@ pub use horizon_client_lib::*;
 pub mod entry;
 pub mod game;
 pub mod mod_api;
+#[cfg(any(feature = "uwp", target_vendor = "uwp"))]
+pub use game::uwp_loop::UwpHost;

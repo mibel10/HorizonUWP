@@ -13,7 +13,7 @@ pub(super) fn command(dir: &Path) -> io::Result<Command> {
     // canonicalize opens the directory and resolves its physical location.
     // dunce also removes verbatim syntax where safe: Explorer is not a Win32
     // file API and does not handle every extended-length path form.
-    #[cfg(windows)]
+    #[cfg(all(windows, not(target_vendor = "uwp")))]
     let dir = dunce::canonicalize(dir)?;
     let mut command = Command::new(program);
     command.arg(dir);

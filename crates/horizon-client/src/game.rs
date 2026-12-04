@@ -163,6 +163,8 @@ mod golems;
 mod growth;
 mod hand;
 mod headless;
+#[cfg(any(feature = "uwp", target_vendor = "uwp"))]
+pub mod uwp_loop;
 mod hud_editor;
 mod ime;
 mod initial_spawn;

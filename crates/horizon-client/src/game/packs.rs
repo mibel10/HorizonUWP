@@ -30,10 +30,16 @@ pub fn packs_dir() -> PathBuf {
         .unwrap_or_default()
         .join("resourcepacks")
 }
+#[cfg(not(target_vendor = "uwp"))]
 mod folder;
 
 /// `Util.getPlatform().openPath`: the system file manager on the folder.
 pub fn open_folder(dir: &Path) {
+    #[cfg(target_vendor = "uwp")]
+    {
+        let _ = dir;
+    }
+    #[cfg(not(target_vendor = "uwp"))]
     if let Err(e) = folder::command(dir).and_then(|mut command| command.spawn()) {
         log::warn!("Horizon: could not open {}: {e}", dir.display());
     }
@@ -43,12 +49,16 @@ pub fn open_uri(uri: &str) {
     // URLs need Windows' registered protocol handler, not Explorer's path
     // handling. ShellExecute also preserves the URL as one Unicode value,
     // without interpolating its query string into a command interpreter.
-    #[cfg(windows)]
+    #[cfg(all(windows, not(target_vendor = "uwp")))]
     if let Err(error) = open::that_detached(uri) {
         log::warn!("Horizon: could not open URI {uri}: {error}");
     }
     #[cfg(not(windows))]
     open_folder(Path::new(uri));
+    #[cfg(target_vendor = "uwp")]
+    {
+        let _ = uri;
+    }
 }
 /// The resource root to load from, given the vanilla root, the selection and
 /// a server's packs, which go on top (`Pack.Position.TOP`, fixed).

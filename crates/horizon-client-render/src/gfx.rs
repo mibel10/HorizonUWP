@@ -15,7 +15,6 @@ use crate::{
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 use wgpu::util::DeviceExt;
-use winit::window::Window;
 
 // RenderPipelines.CRUMBLING: dst * src + src * dst, alpha replaced.
 const CRUMBLING_BLEND: wgpu::BlendState = wgpu::BlendState {
@@ -48,6 +47,8 @@ mod entity_outline;
 mod fluid;
 #[cfg(test)]
 mod inter_stage_tests;
+pub mod render_window;
+pub use render_window::{CustomRenderWindow, RenderWindow};
 mod terrain_model;
 #[cfg(test)]
 pub(crate) mod test_gpu;
@@ -1103,7 +1104,7 @@ pub struct Renderer {
     display: DisplayWatch,
     /// The watch was just made: the settings' Auto values take what it reported.
     display_fresh: bool,
-    window: Arc<Window>,
+    window: RenderWindow,
     pub device: wgpu::Device,
     /// The shader modules, layouts and pipelines kept for the next renderer on
     /// this device ([`reuse`]).
@@ -1853,7 +1854,7 @@ fn mip_chain(
 /// try at a backend that had no adapter at all.
 fn instance_descriptor(
     backends: wgpu::Backends,
-    window: Option<&Arc<Window>>,
+    window: Option<&RenderWindow>,
     allow_nonconformant: bool,
 ) -> wgpu::InstanceDescriptor {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -1868,6 +1869,9 @@ fn instance_descriptor(
     #[cfg(windows)]
     if dx12 {
         wgpu::hal::dx12::disk_cache::set_file(dx12_shader_cache(&crate::logging::game_home()));
+        if cfg!(target_vendor = "uwp") {
+            descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        }
     }
     if !cfg!(debug_assertions) && !dx12 {
         descriptor
@@ -1894,12 +1898,12 @@ pub fn dx12_shader_cache(home: &std::path::Path) -> std::path::PathBuf {
 /// incompatible and the game has no OpenGL to fall back to (`gl not
 /// compatible with provided surface`).
 #[derive(Debug, Clone)]
-struct WindowDisplay(Arc<Window>);
+struct WindowDisplay(RenderWindow);
 impl wgpu::rwh::HasDisplayHandle for WindowDisplay {
     fn display_handle(
         &self,
     ) -> std::result::Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
-        wgpu::rwh::HasDisplayHandle::display_handle(&*self.0)
+        wgpu::rwh::HasDisplayHandle::display_handle(&self.0)
     }
 }
 /// The backends to open a device on, each tried in turn until one gives a
@@ -1920,6 +1924,9 @@ fn backend_order(
     wgpu_backend: bool,
 ) -> Vec<wgpu::Backends> {
     use wgpu::Backends;
+    if cfg!(target_vendor = "uwp") {
+        return vec![Backends::DX12];
+    }
     if os == "macos" || wgpu_backend {
         return vec![Backends::default()];
     }
@@ -2078,7 +2085,7 @@ fn frame_format(
 /// Offscreen rendering needs no surface, so it can use a GPU the window's
 /// display cannot present from (a headless compositor).
 async fn open_device(
-    window: &Arc<Window>,
+    window: &RenderWindow,
     offscreen: bool,
     api: GraphicsApi,
     layers: u32,
@@ -2142,7 +2149,7 @@ fn device_search(
 /// `open_device` on `order`'s backends in turn, taking an adapter of the CPU type
 /// (software rendering) only when `allow_cpu`.
 async fn open_device_with(
-    window: &Arc<Window>,
+    window: &RenderWindow,
     offscreen: bool,
     order: &[wgpu::Backends],
     layers: u32,
@@ -2175,7 +2182,7 @@ enum NoDevice {
 /// all they get). Returns why the backend gave no device.
 async fn open_with_retry(
     backends: wgpu::Backends,
-    window: &Arc<Window>,
+    window: &RenderWindow,
     offscreen: bool,
     layers: u32,
     allow_cpu: bool,
@@ -2233,7 +2240,7 @@ pub(crate) fn is_broken_haswell_vulkan(info: &wgpu::AdapterInfo) -> bool {
 /// software adapter is taken only when `allow_cpu`.
 async fn open_backend(
     backends: wgpu::Backends,
-    window: &Arc<Window>,
+    window: &RenderWindow,
     offscreen: bool,
     allow_nonconformant: bool,
     layers: u32,
@@ -2522,7 +2529,7 @@ impl Renderer {
 }
 impl Renderer {
     pub async fn new(
-        window: Arc<Window>,
+        window: impl Into<RenderWindow>,
         offscreen: bool,
         sprite_pixels: &[u8],
         sprite_size: u32,
@@ -2544,6 +2551,7 @@ impl Renderer {
         linear_pack: bool,
         hdr_float: bool,
     ) -> Result<Self> {
+        let window: RenderWindow = window.into();
         let Opened {
             instance,
             surface,
@@ -14100,12 +14108,14 @@ const DISPLAY_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 impl DisplayWatch {
     /// Starts watching, with what the system reports now.
     fn new(
-        window: &Window,
+        window: &RenderWindow,
         surface: Option<&wgpu::Surface>,
         adapter: &wgpu::Adapter,
     ) -> (Self, Option<crate::graphics::Reported>) {
         #[cfg(target_os = "linux")]
-        if let Some((wayland, now)) = horizon_hdr::wayland::Watch::new(window) {
+        if let Some(w) = window.as_winit()
+            && let Some((wayland, now)) = horizon_hdr::wayland::Watch::new(w)
+        {
             let watch = Self {
                 wayland: Some(wayland),
                 polled: None,

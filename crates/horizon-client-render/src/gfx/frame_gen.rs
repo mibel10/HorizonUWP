@@ -207,7 +207,7 @@ impl FrameGen {
         queue: &wgpu::Queue,
         surface: Option<&Arc<wgpu::Surface<'static>>>,
         offscreen: Option<&wgpu::Texture>,
-        window: &Arc<winit::window::Window>,
+        window: &super::RenderWindow,
         config: &wgpu::SurfaceConfiguration,
     ) -> Option<(wgpu::Texture, wgpu::Texture)> {
         let Some(surface) = surface else {
@@ -438,7 +438,7 @@ impl Presenter {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         surface: Arc<wgpu::Surface<'static>>,
-        window: Arc<winit::window::Window>,
+        window: super::RenderWindow,
         config: &wgpu::SurfaceConfiguration,
     ) -> Self {
         // One pair waiting at most: the renderer then waits as for a swapchain image.

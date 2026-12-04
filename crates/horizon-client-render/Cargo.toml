@@ -66,7 +66,7 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(all(not(target_os = "macos"), not(target_vendor = "uwp")))'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
 
 [features]
@@ -74,6 +74,8 @@ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
 audio = ["dep:cpal"]
 # Helpers horizon-client's tests build their fixtures with.
 test-support = []
+# UWP (Xbox One Dev Mode) target support.
+uwp = ["horizon-client-input/uwp"]
 
 [build-dependencies]
 horizon-mod-api-gen = { path = "../horizon-mod-api-gen" }

@@ -41,6 +41,7 @@ members = [
     "crates/horizon-shader-api",
     "crates/horizon-release-sign",
     "crates/horizon-mod-deps",
+    "crates/horizon-uwp",
     "xtask",
 ]
 resolver = "2"
