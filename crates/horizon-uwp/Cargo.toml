@@ -10,7 +10,7 @@ description = "UWP staticlib bridge for running Horizon on Xbox One Dev Mode"
 crate-type = ["staticlib"]
 
 [dependencies]
-horizon-client = { path = "../horizon-client", default-features = false, features = ["uwp", "controllers", "friends"] }
+horizon-client = { path = "../horizon-client", default-features = false, features = ["uwp", "audio", "controllers", "friends"] }
 log = "0.4"
 
 [lints]

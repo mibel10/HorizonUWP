@@ -33,8 +33,6 @@ horizon-world = { path = "../horizon-world" }
 ab_glyph = "0.2.32"
 base64 = "0.22"
 bytemuck = { version = "1.24", features = ["derive"] }
-# Sound (ALSA on Linux); the `audio` feature.
-cpal = { version = "0.16", optional = true }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 glam = "0.30"
@@ -68,6 +66,10 @@ wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
 
 [target.'cfg(all(not(target_os = "macos"), not(target_vendor = "uwp")))'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+
+[target.'cfg(not(target_vendor = "uwp"))'.dependencies]
+# Sound (ALSA on Linux, WASAPI on desktop Windows); the `audio` feature.
+cpal = { version = "0.16", optional = true }
 
 [features]
 # Sound output: horizon-client's `audio` feature.

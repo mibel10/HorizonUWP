@@ -1,0 +1,1 @@
+C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\HorizonUWP.vcxproj;x64

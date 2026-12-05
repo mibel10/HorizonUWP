@@ -11,7 +11,7 @@ use crate::sound_engine::{
     Sounds, TickContext,
 };
 use crate::sound_events::{Sound, SoundRegistry};
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use horizon_core::random::{LegacyRandom, RandomSource};
 use std::{
@@ -206,10 +206,33 @@ fn attach(mixer: &Mutex<Mixer>, channel: ChannelId, samples: Samples, looping: b
 }
 /// The open output stream. A build without the `audio` feature (the server build, which must not
 /// need libasound) never has one.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 type Stream = cpal::Stream;
+#[cfg(all(feature = "audio", target_vendor = "uwp"))]
+struct UwpAudioSink;
+#[cfg(all(feature = "audio", target_vendor = "uwp"))]
+type Stream = UwpAudioSink;
 #[cfg(not(feature = "audio"))]
 type Stream = std::convert::Infallible;
+
+#[cfg(all(feature = "audio", target_vendor = "uwp"))]
+static UWP_MIXER: Mutex<Option<Arc<Mutex<Mixer>>>> = Mutex::new(None);
+
+/// Pull mixed `f32` PCM samples for the UWP host's XAudio2 / WASAPI output callback.
+pub fn mix_uwp_f32(out: &mut [f32], sample_rate: u32, channels: usize) {
+    #[cfg(all(feature = "audio", target_vendor = "uwp"))]
+    {
+        if let Ok(guard) = UWP_MIXER.lock()
+            && let Some(mixer) = guard.as_ref()
+            && let Ok(mut m) = mixer.lock()
+        {
+            mix(&mut m, out, channels.max(1), sample_rate.max(1));
+            return;
+        }
+    }
+    let _ = (sample_rate, channels);
+    out.fill(0.0);
+}
 /// A level sound retained for the network broadcaster, in playback order.
 #[derive(Clone, Debug)]
 pub struct CapturedSound {
@@ -781,7 +804,7 @@ fn output_disabled(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<S
 }
 /// An output stream on `device` in its default configuration, whatever its
 /// sample format: the mixer works in f32 and converts.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 fn open_device(
     device: &cpal::Device,
     mixer: Arc<Mutex<Mixer>>,
@@ -818,7 +841,7 @@ fn open_device(
 }
 /// Try one output device for `open`: skip it when it was already tried, log it
 /// when it opens, and keep its error when it does not.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 fn try_open_device(
     device: &cpal::Device,
     mixer: Arc<Mutex<Mixer>>,
@@ -847,18 +870,22 @@ fn try_open_device(
     }
 }
 /// The name of the system's default output device.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 fn default_output_name() -> Option<String> {
     cpal::default_host()
         .default_output_device()
         .and_then(|d| d.name().ok())
+}
+#[cfg(all(feature = "audio", target_vendor = "uwp"))]
+fn default_output_name() -> Option<String> {
+    Some("Xbox Audio".to_owned())
 }
 /// A cheap fingerprint of what `output_devices` can list. On Linux, the ALSA
 /// cards: the rest are `cpal`'s fixed names. On macOS, every Core Audio
 /// device's name, inputs included: telling which of them play opens each one
 /// (about 90 ms a second with twenty devices), naming them takes 2 or 3 ms.
 /// `None` elsewhere, where the list is always looked at.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 fn card_fingerprint() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -879,6 +906,10 @@ fn card_fingerprint() -> Option<String> {
         None
     }
 }
+#[cfg(all(feature = "audio", target_vendor = "uwp"))]
+fn card_fingerprint() -> Option<String> {
+    None
+}
 /// Whether the output device list should be looked at again: only the ALSA
 /// cards can add or remove an entry, and `None` means there is no fingerprint,
 /// so the list has to be checked as before.
@@ -896,7 +927,7 @@ fn cards_changed(seen: Option<&str>, cards: Option<&str>) -> bool {
 /// An environment override `HORIZON_AUDIO_BUFFER` can specify `default` or a
 /// custom frame count (e.g. 2048) when the default short buffer underruns
 /// (e.g. PipeWire min-quantum >= 1024).
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 fn target_buffer_size(
     range: (u32, u32),
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
@@ -923,7 +954,7 @@ fn target_buffer_size(
 /// backend's `BufferSize::Default` means a ~100 ms buffer, so sound effects
 /// come out about 100 ms late: request a short fixed buffer there. Other
 /// platforms keep cpal's default behaviour.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 fn audio_stream_config(config: &cpal::SupportedStreamConfig) -> cpal::StreamConfig {
     let mut sc = config.config();
     let range = match config.buffer_size() {
@@ -936,7 +967,7 @@ fn audio_stream_config(config: &cpal::SupportedStreamConfig) -> cpal::StreamConf
     sc
 }
 
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
@@ -973,7 +1004,7 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     Ok(stream)
 }
 /// Available audio output device names.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
 pub fn output_devices() -> Vec<String> {
     if output_disabled(|name| std::env::var_os(name)).is_some() {
         return Vec::new();
@@ -990,6 +1021,11 @@ pub fn output_devices() -> Vec<String> {
         }
     }
     names
+}
+
+#[cfg(all(feature = "audio", target_vendor = "uwp"))]
+pub fn output_devices() -> Vec<String> {
+    vec!["Xbox Audio".to_owned()]
 }
 
 #[cfg(not(feature = "audio"))]
@@ -1093,7 +1129,14 @@ impl Audio {
     fn open_named(_: Arc<Mutex<Mixer>>, _: &str) -> Result<Stream> {
         Err("this build has no sound output (built without the `audio` feature)".into())
     }
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", target_vendor = "uwp"))]
+    fn open_named(mixer: Arc<Mutex<Mixer>>, _: &str) -> Result<Stream> {
+        if let Ok(mut guard) = UWP_MIXER.lock() {
+            *guard = Some(mixer);
+        }
+        Ok(UwpAudioSink)
+    }
+    #[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
     fn open_named(mixer: Arc<Mutex<Mixer>>, target: &str) -> Result<Stream> {
         if let Some(reason) = output_disabled(|name| std::env::var_os(name)) {
             return Err(reason.into());
@@ -1144,7 +1187,7 @@ impl Audio {
         self.device_name = name.to_owned();
         Ok(())
     }
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", not(target_vendor = "uwp")))]
     fn open(mixer: Arc<Mutex<Mixer>>) -> Result<Stream> {
         if let Some(reason) = output_disabled(|name| std::env::var_os(name)) {
             return Err(reason.into());

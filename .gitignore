@@ -35,3 +35,10 @@
 
 # Release-only compiled original exporter bundle.
 /exporters/
+
+# Xbox One UWP packaging build outputs, SDK redistributables, and bundled 26.3 assets.
+/packaging/xbox-uwp/Assets/horizon-26.3/
+/packaging/xbox-uwp/d3dcompiler_47.dll
+/packaging/xbox-uwp/AppPackages/
+/packaging/xbox-uwp/x64/
+/packaging/xbox-uwp/BundleArtifacts/

@@ -1,0 +1,49 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+extern "C" {
+
+struct HorizonApp;
+
+HorizonApp* horizon_uwp_init_with_assets(
+    void* core_window,
+    std::uint32_t width,
+    std::uint32_t height,
+    float dpi_scale,
+    const std::uint8_t* local_folder_utf8,
+    std::size_t local_folder_len,
+    const std::uint8_t* installed_location_utf8,
+    std::size_t installed_location_len);
+
+HorizonApp* horizon_uwp_init(
+    void* core_window,
+    std::uint32_t width,
+    std::uint32_t height,
+    float dpi_scale,
+    const std::uint8_t* local_folder_utf8,
+    std::size_t local_folder_len);
+
+void horizon_uwp_resize(
+    HorizonApp* app,
+    std::uint32_t width,
+    std::uint32_t height,
+    float dpi_scale);
+
+void horizon_uwp_key_event(
+    HorizonApp* app,
+    std::uint32_t virtual_key,
+    bool pressed);
+
+bool horizon_uwp_tick_and_render(HorizonApp* app);
+
+void horizon_uwp_audio_render(
+    float* out_f32,
+    std::size_t sample_count,
+    std::uint32_t sample_rate,
+    std::uint32_t channels);
+
+void horizon_uwp_shutdown(HorizonApp* app);
+
+} // extern "C"

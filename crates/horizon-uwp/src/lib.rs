@@ -88,6 +88,52 @@ pub struct HorizonApp {
     host: UwpHost,
 }
 
+/// Initialize the Horizon UWP bridge with the `CoreWindow` pointer, writable `LocalFolder`,
+/// and optional package `InstalledLocation`.
+///
+/// # Safety
+/// `core_window` must be a valid non-null `IUnknown*` to a UWP `CoreWindow`.
+/// `local_folder_utf8` and `installed_location_utf8` must point to valid UTF-8 bytes for their
+/// respective lengths when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_uwp_init_with_assets(
+    core_window: *mut c_void,
+    width: u32,
+    height: u32,
+    dpi_scale: f32,
+    local_folder_utf8: *const u8,
+    local_folder_len: usize,
+    installed_location_utf8: *const u8,
+    installed_location_len: usize,
+) -> *mut HorizonApp {
+    let Some(core_window) = NonNull::new(core_window) else {
+        return core::ptr::null_mut();
+    };
+    let local_folder = if !local_folder_utf8.is_null() && local_folder_len > 0 {
+        let bytes = unsafe { core::slice::from_raw_parts(local_folder_utf8, local_folder_len) };
+        String::from_utf8_lossy(bytes).into_owned().into()
+    } else {
+        PathBuf::from(".")
+    };
+    let installed_location = if !installed_location_utf8.is_null() && installed_location_len > 0 {
+        let bytes =
+            unsafe { core::slice::from_raw_parts(installed_location_utf8, installed_location_len) };
+        Some(PathBuf::from(String::from_utf8_lossy(bytes).into_owned()))
+    } else {
+        None
+    };
+    let scale = if dpi_scale > 0.0 {
+        f64::from(dpi_scale)
+    } else {
+        1.0
+    };
+    let window = Arc::new(UwpWindow::new(core_window, width, height, scale));
+    let Ok(host) = UwpHost::new(window.clone(), local_folder, installed_location) else {
+        return core::ptr::null_mut();
+    };
+    Box::into_raw(Box::new(HorizonApp { window, host }))
+}
+
 /// Initialize the Horizon UWP bridge with the `CoreWindow` pointer and writable `LocalFolder`.
 ///
 /// # Safety
@@ -102,25 +148,36 @@ pub unsafe extern "C" fn horizon_uwp_init(
     local_folder_utf8: *const u8,
     local_folder_len: usize,
 ) -> *mut HorizonApp {
-    let Some(core_window) = NonNull::new(core_window) else {
-        return core::ptr::null_mut();
-    };
-    let local_folder = if !local_folder_utf8.is_null() && local_folder_len > 0 {
-        let bytes = unsafe { core::slice::from_raw_parts(local_folder_utf8, local_folder_len) };
-        String::from_utf8_lossy(bytes).into_owned().into()
-    } else {
-        PathBuf::from(".")
-    };
-    let scale = if dpi_scale > 0.0 {
-        f64::from(dpi_scale)
-    } else {
-        1.0
-    };
-    let window = Arc::new(UwpWindow::new(core_window, width, height, scale));
-    let Ok(host) = UwpHost::new(window.clone(), local_folder) else {
-        return core::ptr::null_mut();
-    };
-    Box::into_raw(Box::new(HorizonApp { window, host }))
+    unsafe {
+        horizon_uwp_init_with_assets(
+            core_window,
+            width,
+            height,
+            dpi_scale,
+            local_folder_utf8,
+            local_folder_len,
+            core::ptr::null(),
+            0,
+        )
+    }
+}
+
+/// Pull mixed `f32` PCM samples for the UWP host's XAudio2 / WASAPI output callback.
+///
+/// # Safety
+/// `out_f32` must point to a writable buffer of at least `sample_count` `f32` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_uwp_audio_render(
+    out_f32: *mut f32,
+    sample_count: usize,
+    sample_rate: u32,
+    channels: u32,
+) {
+    if out_f32.is_null() || sample_count == 0 {
+        return;
+    }
+    let out = unsafe { core::slice::from_raw_parts_mut(out_f32, sample_count) };
+    horizon_client::audio::mix_uwp_f32(out, sample_rate.max(1), channels.max(1) as usize);
 }
 
 /// Notify Horizon of a `CoreWindow` size or DPI scale change.
@@ -139,6 +196,7 @@ pub unsafe extern "C" fn horizon_uwp_resize(
     }
     let app = unsafe { &mut *app };
     app.window.set_size(width, height, f64::from(dpi_scale));
+    app.host.resize(width, height);
 }
 
 /// Forward a keyboard event from `CoreWindow` using Windows Virtual-Key codes.

@@ -1,0 +1,1 @@
+C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\AppPackages\HorizonUWP\HorizonUWP_0.1.0.0_x64_Test\HorizonUWP_0.1.0.0_x64.msix

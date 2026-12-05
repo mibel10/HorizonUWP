@@ -1,0 +1,10 @@
+[Files]
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\x64\Release\HorizonUWP\AppxManifest.xml" "AppxManifest.xml"
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\x64\Release\HorizonUWP\HorizonUWP.exe" "HorizonUWP.exe"
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\d3dcompiler_47.dll" "d3dcompiler_47.dll"
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\Assets\SplashScreen.png" "Assets\SplashScreen.png"
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\Assets\Square44x44Logo.png" "Assets\Square44x44Logo.png"
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\Assets\Square150x150Logo.png" "Assets\Square150x150Logo.png"
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\Assets\StoreLogo.png" "Assets\StoreLogo.png"
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\Assets\Wide310x150Logo.png" "Assets\Wide310x150Logo.png"
+"C:\Users\Mibel10\Documents\HorizonUWP\packaging\xbox-uwp\x64\Release\HorizonUWP\resources.pri" "resources.pri"
