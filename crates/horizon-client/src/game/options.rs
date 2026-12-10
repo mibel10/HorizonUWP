@@ -97,8 +97,11 @@ impl Game<'_> {
         }
         horizon_client::logging::player_dir().join("options.txt")
     }
-    /// The game folder (the working directory): what its players share, saves, packs, mods.
+    /// The game folder (the working directory, or `LocalFolder` on UWP): what its players share, saves, packs, mods.
     pub(super) fn game_dir() -> std::path::PathBuf {
+        if cfg!(target_vendor = "uwp") {
+            return horizon_client::logging::game_home();
+        }
         std::env::current_dir().unwrap_or_default()
     }
     /// `shaderpacks/` in the game folder.
@@ -216,25 +219,25 @@ impl Game<'_> {
                 }
             }));
         }
-        let Some(window) = &self.window else {
-            return;
-        };
-        match (picture.is_some(), self.ui.options.calibration_fullscreen) {
-            (true, None) => {
-                let was = window.fullscreen().is_some();
-                if !was {
-                    let borderless = horizon_client::window::borderless_fullscreen(window);
-                    horizon_client::window::enter_fullscreen(window, borderless);
+        #[cfg(not(target_vendor = "uwp"))]
+        if let Some(window) = &self.window {
+            match (picture.is_some(), self.ui.options.calibration_fullscreen) {
+                (true, None) => {
+                    let was = window.fullscreen().is_some();
+                    if !was {
+                        let borderless = horizon_client::window::borderless_fullscreen(window);
+                        horizon_client::window::enter_fullscreen(window, borderless);
+                    }
+                    self.ui.options.calibration_fullscreen = Some(was);
                 }
-                self.ui.options.calibration_fullscreen = Some(was);
-            }
-            (false, Some(was)) => {
-                if !was {
-                    window.set_fullscreen(None);
+                (false, Some(was)) => {
+                    if !was {
+                        window.set_fullscreen(None);
+                    }
+                    self.ui.options.calibration_fullscreen = None;
                 }
-                self.ui.options.calibration_fullscreen = None;
+                _ => {}
             }
-            _ => {}
         }
     }
     pub(super) fn options_mouse(&mut self, pressed: bool, right: bool) -> Result<()> {
@@ -509,6 +512,7 @@ impl Game<'_> {
         if self.options.split_guest {
             return;
         }
+        #[cfg(not(target_vendor = "uwp"))]
         if let Some(w) = self.window.clone() {
             let monitor = w.current_monitor().or_else(|| w.primary_monitor());
             if let Some(modes) = self
@@ -635,6 +639,7 @@ impl Game<'_> {
             if self.options.split_in_main_window {
                 return;
             }
+            #[cfg(not(target_vendor = "uwp"))]
             if let Some(w) = &self.window {
                 let on = w.fullscreen().is_none();
                 if on {
@@ -728,6 +733,7 @@ fn detected_controller_style(
 /// Out of fullscreen, a window that splitscreen opened to fill a monitor (no border, the
 /// monitor's size) is a window again: its border back and, still covering the monitor, the game's
 /// first size (854 x 480) in the middle of it, to be moved and sized.
+#[cfg(not(target_vendor = "uwp"))]
 fn windowed_again(w: &winit::window::Window) {
     // Only those: an ordinary window has its border, and its own size comes back by itself.
     if w.is_decorated() {

@@ -4,6 +4,8 @@
 //! both query through a [`DxgiHdrSource`], so the same monitor reports identical
 //! numbers under either backend.
 
+#![cfg_attr(target_vendor = "uwp", allow(dead_code, unused_imports))]
+
 use parking_lot::Mutex;
 use windows::{
     core::Interface as _,
@@ -139,15 +141,23 @@ impl DxgiHdrSource {
     /// pre-Win10-1703 system without `IDXGIOutput6`, or a COM failure). Never
     /// panics.
     pub fn display_hdr_info(&self) -> Option<wgt::DisplayHdrInfo> {
-        let desc1 = self.output_desc1()?;
-        let sdr_white_nits = sdr_white_nits_for_monitor(desc1.Monitor);
-        Some(display_hdr_info_from_desc1(&desc1, sdr_white_nits))
+        #[cfg(target_vendor = "uwp")]
+        {
+            None
+        }
+        #[cfg(not(target_vendor = "uwp"))]
+        {
+            let desc1 = self.output_desc1()?;
+            let sdr_white_nits = sdr_white_nits_for_monitor(desc1.Monitor);
+            Some(display_hdr_info_from_desc1(&desc1, sdr_white_nits))
+        }
     }
 
     /// The [`DXGI_OUTPUT_DESC1`] for the window's monitor, reusing the cached
     /// factory unless DXGI reports it stale.
     ///
     /// [`DXGI_OUTPUT_DESC1`]: Dxgi::DXGI_OUTPUT_DESC1
+    #[cfg(not(target_vendor = "uwp"))]
     fn output_desc1(&self) -> Option<Dxgi::DXGI_OUTPUT_DESC1> {
         let mut factory = self.factory.lock();
 
@@ -179,6 +189,7 @@ impl DxgiHdrSource {
 /// on a display wired to a different adapter. `None` if none match.
 ///
 /// [`DXGI_OUTPUT_DESC1`]: Dxgi::DXGI_OUTPUT_DESC1
+#[cfg(not(target_vendor = "uwp"))]
 fn output_desc1_from_factory(
     factory: &Dxgi::IDXGIFactory1,
     wnd_handle: HWND,
@@ -260,6 +271,7 @@ fn output_desc1_from_factory(
 /// Returns `None` on any failure (no match, query error, or a `0` reading). Never
 /// panics. Pass [`Dxgi::DXGI_OUTPUT_DESC1::Monitor`] so the value matches the rest
 /// of the `DisplayHdrInfo`.
+#[cfg(not(target_vendor = "uwp"))]
 fn sdr_white_nits_for_monitor(hmonitor: Gdi::HMONITOR) -> Option<f32> {
     use windows::Win32::{
         Devices::Display::{

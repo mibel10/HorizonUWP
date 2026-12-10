@@ -492,23 +492,31 @@ impl Split<'_> {
                 None,
             )
         })?;
-        guest.renderer = Some(build_renderer(
-            window.clone(),
-            true,
-            &guest.pack,
-            &guest.gui,
-            host.renderer.as_ref(),
-            None,
-            host.settings.horizon.api,
-            host.settings.horizon.translucent_batching,
-            host.settings.horizon.wide_frame(),
-            // The pack its own game loads, from its profile.
-            crate::game::shader_packs::picked_pack_shape(&guest.settings),
-            (
-                guest.settings.file.int("textureFiltering"),
-                guest.settings.file.int("maxAnisotropyBit"),
-            ),
-        )?);
+        #[cfg(target_vendor = "uwp")]
+        {
+            let _ = (window, host);
+            return Err("splitscreen guest is unsupported on UWP".into());
+        }
+        #[cfg(not(target_vendor = "uwp"))]
+        {
+            guest.renderer = Some(build_renderer(
+                window.clone(),
+                true,
+                &guest.pack,
+                &guest.gui,
+                host.renderer.as_ref(),
+                None,
+                host.settings.horizon.api,
+                host.settings.horizon.translucent_batching,
+                host.settings.horizon.wide_frame(),
+                // The pack its own game loads, from its profile.
+                crate::game::shader_packs::picked_pack_shape(&guest.settings),
+                (
+                    guest.settings.file.int("textureFiltering"),
+                    guest.settings.file.int("maxAnisotropyBit"),
+                ),
+            )?);
+        }
         guest.window = Some(window);
         guest.world_renderer_ready = true;
         guest.keyboard_mouse = false;

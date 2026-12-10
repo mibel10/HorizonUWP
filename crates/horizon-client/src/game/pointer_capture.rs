@@ -169,6 +169,14 @@ impl Game<'_> {
             // InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB is off (macOS).
             self.restore_held_keys();
         }
+        #[cfg(target_vendor = "uwp")]
+        {
+            self.captured = capture;
+            self.capture_mode = None;
+            return;
+        }
+        #[cfg(not(target_vendor = "uwp"))]
+        {
         let Some(window) = &self.window else { return };
         let size = self.renderer.as_ref().map_or_else(
             || window.inner_size().into(),
@@ -256,6 +264,7 @@ impl Game<'_> {
         if !self.options.offscreen || self.split_window {
             window.set_cursor_visible(!self.captured);
         }
+        }
     }
     /// A Linux window manager can release the native pointer grab while the
     /// window remains focused. Reapply the recorded mode on the next gameplay
@@ -300,6 +309,7 @@ impl Game<'_> {
         if effective == self.cursor_icon || !self.keyboard_mouse {
             return;
         }
+        #[cfg(not(target_vendor = "uwp"))]
         if let Some(window) = &self.window {
             window.set_cursor(match effective {
                 Cursor::Arrow => winit::window::CursorIcon::Default,

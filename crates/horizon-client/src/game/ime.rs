@@ -44,17 +44,22 @@ impl Game<'_> {
 
     /// Allow the input method only while a text box has focus.
     pub(super) fn sync_ime(&mut self) {
-        let want = self.text_field_focused();
-        if want != self.ime_allowed
-            && let Some(window) = &self.window
+        #[cfg(target_vendor = "uwp")]
+        return;
+        #[cfg(not(target_vendor = "uwp"))]
         {
-            window.set_ime_allowed(want);
-            self.ime_allowed = want;
-            // The field lost the focus (or a new one took it): the composition
-            // and the candidate window's place belong to the old one.
-            self.ime_area = None;
-            if !want {
-                preedit::set_preedit(None);
+            let want = self.text_field_focused();
+            if want != self.ime_allowed
+                && let Some(window) = &self.window
+            {
+                window.set_ime_allowed(want);
+                self.ime_allowed = want;
+                // The field lost the focus (or a new one took it): the composition
+                // and the candidate window's place belong to the old one.
+                self.ime_area = None;
+                if !want {
+                    preedit::set_preedit(None);
+                }
             }
         }
     }
@@ -86,6 +91,7 @@ impl Game<'_> {
         if self.ime_area == Some(area) {
             return;
         }
+        #[cfg(not(target_vendor = "uwp"))]
         if let Some(window) = &self.window
             && self.ime_allowed
         {

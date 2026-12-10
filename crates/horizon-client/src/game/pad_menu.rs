@@ -1799,6 +1799,7 @@ impl Game<'_> {
         if !self.keyboard_mouse {
             return;
         }
+        #[cfg(not(target_vendor = "uwp"))]
         if let Some(window) = &self.window {
             window.set_cursor_visible(show && !self.captured);
         }

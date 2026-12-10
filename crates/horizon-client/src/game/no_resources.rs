@@ -90,37 +90,44 @@ impl Missing {
 
 impl ApplicationHandler for Missing {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
+        #[cfg(target_vendor = "uwp")]
+        {
+            let _ = event_loop;
         }
-        let attributes = horizon_client::window::with_horizon_icon(
-            Window::default_attributes().with_title("Horizon"),
-        )
-        .with_inner_size(winit::dpi::LogicalSize::new(1040.0, 700.0));
-        let made = event_loop
-            .create_window(attributes)
-            .map_err(Into::into)
-            .and_then(|window| {
-                let window = Arc::new(window);
-                let renderer = loading_renderer(
-                    window.clone(),
-                    false,
-                    Some(&self.gui.atlas),
-                    Some(&self.gui.panorama),
-                    None,
-                    self.api,
-                )?;
-                Ok((window, renderer))
-            });
-        match made {
-            Ok((window, renderer)) => {
-                window.request_redraw();
-                self.window = Some(window);
-                self.renderer = Some(renderer);
+        #[cfg(not(target_vendor = "uwp"))]
+        {
+            if self.window.is_some() {
+                return;
             }
-            Err(e) => {
-                self.error = Some(e);
-                event_loop.exit();
+            let attributes = horizon_client::window::with_horizon_icon(
+                Window::default_attributes().with_title("Horizon"),
+            )
+            .with_inner_size(winit::dpi::LogicalSize::new(1040.0, 700.0));
+            let made = event_loop
+                .create_window(attributes)
+                .map_err(Into::into)
+                .and_then(|window| {
+                    let window = Arc::new(window);
+                    let renderer = loading_renderer(
+                        window.clone(),
+                        false,
+                        Some(&self.gui.atlas),
+                        Some(&self.gui.panorama),
+                        None,
+                        self.api,
+                    )?;
+                    Ok((window, renderer))
+                });
+            match made {
+                Ok((window, renderer)) => {
+                    window.request_redraw();
+                    self.window = Some(window);
+                    self.renderer = Some(renderer);
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    event_loop.exit();
+                }
             }
         }
     }

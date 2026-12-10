@@ -345,22 +345,21 @@ fn maven_relative(name: &str) -> Option<String> {
 
 /// The version JSON Prism keeps in an instance or its launcher root.
 fn prism_manifest(root: &Path, instance: Option<&Path>, version: &str) -> Option<PathBuf> {
-    let candidates = instance
+    let mut candidates = instance
         .into_iter()
         .flat_map(|instance| {
             [
-                instance.join("minecraft/versions").join(version),
-                instance.join(".minecraft/versions").join(version),
-                instance.join("versions").join(version),
+                instance.join("minecraft/versions").join(version).join(format!("{version}.json")),
+                instance.join(".minecraft/versions").join(version).join(format!("{version}.json")),
+                instance.join("versions").join(version).join(format!("{version}.json")),
             ]
         })
         .chain([
-            root.join("versions").join(version),
-            root.join("meta/net.minecraft").join(version),
+            root.join("versions").join(version).join(format!("{version}.json")),
+            root.join("meta/net.minecraft").join(version).join(format!("{version}.json")),
+            root.join("meta/net.minecraft").join(format!("{version}.json")),
         ]);
-    candidates
-        .map(|dir| dir.join(format!("{version}.json")))
-        .find(|path| path.is_file())
+    candidates.find(|path| path.is_file())
 }
 
 /// The client jar Prism keeps: a Maven artifact named by the version JSON's `mainJar`.

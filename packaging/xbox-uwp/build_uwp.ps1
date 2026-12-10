@@ -50,8 +50,28 @@ if ($PackageAppx) {
     if (-not $MsBuild) {
         throw "MSBuild.exe not found via vswhere."
     }
-    & $MsBuild (Join-Path $ScriptDir "HorizonUWP.sln") /p:Configuration=$Configuration /p:Platform=x64 /p:AppxBundle=Never /p:UapAppxPackageBuildMode=SideloadOnly
+    & $MsBuild (Join-Path $ScriptDir "HorizonUWP.sln") /t:Rebuild /p:Configuration=$Configuration /p:Platform=x64 /p:AppxBundle=Never /p:UapAppxPackageBuildMode=SideloadOnly
     if ($LASTEXITCODE -ne 0) {
         throw "MSBuild failed with exit code $LASTEXITCODE"
+    }
+
+    # 4. Sign the generated .msix with a local dev certificate (auto-created if missing).
+    $PfxPath = Join-Path $ScriptDir "HorizonUWP_TestKey.pfx"
+    $CerPath = Join-Path $ScriptDir "HorizonUWP_TestKey.cer"
+    $CertPwd = "horizon"
+    if (-not (Test-Path $PfxPath)) {
+        $Cert = New-SelfSignedCertificate -Type Custom -Subject "CN=HorizonDev" -KeyUsage DigitalSignature -FriendlyName "HorizonUWP Dev Cert" -CertStoreLocation "Cert:\CurrentUser\My" -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+        $SecPwd = ConvertTo-SecureString -String $CertPwd -Force -AsPlainText
+        Export-PfxCertificate -Cert $Cert -FilePath $PfxPath -Password $SecPwd | Out-Null
+        Export-Certificate -Cert $Cert -FilePath $CerPath | Out-Null
+    }
+    $SignTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    $Msix = Get-ChildItem (Join-Path $ScriptDir "AppPackages") -Recurse -Filter "*.msix" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($SignTool -and $Msix) {
+        & $SignTool sign /fd SHA256 /a /f $PfxPath /p $CertPwd $Msix.FullName
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool failed with exit code $LASTEXITCODE"
+        }
+        Write-Host "Signed MSIX ready: $($Msix.FullName)"
     }
 }

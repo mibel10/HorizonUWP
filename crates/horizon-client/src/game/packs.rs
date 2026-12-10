@@ -350,6 +350,9 @@ impl Game<'_> {
         if let Some(renderer) = &mut self.renderer {
             renderer.release_surface();
         }
+        #[cfg(target_vendor = "uwp")]
+        let renderer: Option<horizon_client::gfx::Renderer> = None;
+        #[cfg(not(target_vendor = "uwp"))]
         let renderer = match self
             .window
             .clone()

@@ -364,6 +364,10 @@ impl<'a> Split<'a> {
         let api = self.host.settings.horizon.api;
         let batching = self.host.settings.horizon.translucent_batching;
         let shader_pack = super::shader_packs::picked_pack_shape(&self.host.settings);
+        #[cfg(target_vendor = "uwp")]
+        let built: Result<horizon_client::gfx::Renderer> =
+            Err("splitscreen is unsupported on UWP".into());
+        #[cfg(not(target_vendor = "uwp"))]
         let built = build_renderer(
             window.clone(),
             true,
@@ -389,7 +393,12 @@ impl<'a> Split<'a> {
             }
         };
         // A window it can't present on: P1 keeps drawing on it as before.
-        let compositor = match old.compositor(window.clone()) {
+        #[cfg(target_vendor = "uwp")]
+        let compositor_res: Result<horizon_client::gfx::compositor::Compositor> =
+            Err("splitscreen compositor is unsupported on UWP".into());
+        #[cfg(not(target_vendor = "uwp"))]
+        let compositor_res = old.compositor(window.clone());
+        let compositor = match compositor_res {
             Ok(c) => c,
             Err(e) => {
                 drop(renderer);
@@ -447,6 +456,10 @@ impl<'a> Split<'a> {
         let api = self.host.settings.horizon.api;
         let batching = self.host.settings.horizon.translucent_batching;
         let shader_pack = super::shader_packs::picked_pack_shape(&self.host.settings);
+        #[cfg(target_vendor = "uwp")]
+        let built: Result<horizon_client::gfx::Renderer> =
+            Err("splitscreen window rebuild is unsupported on UWP".into());
+        #[cfg(not(target_vendor = "uwp"))]
         let built = build_renderer(
             window.clone(),
             false,
@@ -467,9 +480,16 @@ impl<'a> Split<'a> {
             Ok(r) => r,
             Err(e) => {
                 // P1 stays offscreen, presented as before (alone now).
-                let compositor = old.compositor(window)?;
-                self.surfaces.push(Surface { compositor, ..main });
-                self.host.renderer = Some(old);
+                #[cfg(not(target_vendor = "uwp"))]
+                {
+                    let compositor = old.compositor(window)?;
+                    self.surfaces.push(Surface { compositor, ..main });
+                    self.host.renderer = Some(old);
+                }
+                #[cfg(target_vendor = "uwp")]
+                {
+                    let _ = (window, old);
+                }
                 return Err(e);
             }
         };

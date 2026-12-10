@@ -2,7 +2,7 @@
 //! that the other crates, which forbid unsafe code, can't make themselves.
 
 /// The game window's boot screen, before wgpu's first frame paints over it.
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(target_vendor = "uwp")))]
 pub mod boot_paint;
 pub mod heap_census;
 pub mod jobs;

@@ -103,8 +103,9 @@
       <DeploymentContent>true</DeploymentContent>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="Assets\horizon-26.3\**\*" Condition="Exists('Assets\horizon-26.3')">
+    <Content Include="Assets\horizon-26.3\**\*.*" Condition="Exists('Assets\horizon-26.3\horizon-resources.json')">
       <DeploymentContent>true</DeploymentContent>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

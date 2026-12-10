@@ -8,9 +8,9 @@
 //! and as report 0x31 over Bluetooth, where a sequence tag leads it and a CRC-32 (seeded with
 //! the byte 0xA2) closes it.
 pub mod device;
-#[cfg(not(target_os = "ios"))]
+#[cfg(all(not(target_os = "ios"), not(target_vendor = "uwp")))]
 pub mod haptics;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_vendor = "uwp"))]
 #[path = "haptics_stub.rs"]
 pub mod haptics;
 pub mod trigger;

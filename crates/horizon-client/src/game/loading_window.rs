@@ -24,7 +24,7 @@ pub(super) fn prepare_renderer_textures(
 
 /// Upload pack textures and create the renderer on the window's device.
 pub(super) fn build_renderer(
-    window: Arc<Window>,
+    window: impl Into<horizon_client::gfx::RenderWindow>,
     offscreen: bool,
     pack: &PackResources,
     gui: &UiResources,

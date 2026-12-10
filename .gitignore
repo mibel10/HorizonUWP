@@ -42,3 +42,5 @@
 /packaging/xbox-uwp/AppPackages/
 /packaging/xbox-uwp/x64/
 /packaging/xbox-uwp/BundleArtifacts/
+/packaging/xbox-uwp/*.pfx
+/packaging/xbox-uwp/*.cer

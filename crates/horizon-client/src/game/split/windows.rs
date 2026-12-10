@@ -1,8 +1,8 @@
 //! Windows and monitors: which window each player plays in, opening and placing them (a
 //! monitor's over its menu bar), closing them, the views' layout and the windows' titles.
+use super::super::PlatformWindow as Window;
 use super::*;
 use horizon_client::split_layout::Placement;
-use winit::window::Window;
 
 /// Where a monitor is and its size, as windows are placed: macOS places them in points, each
 /// monitor at its own scale (pixels would be read at the window's scale: a window for a 1x TV
@@ -474,6 +474,13 @@ impl<'a> Split<'a> {
     /// The windows the players' screens need: the game's (hidden while nobody plays on it), one
     /// on each monitor picked, one for each player who wants its own. True when they changed.
     pub(super) fn sync_surfaces(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        #[cfg(target_vendor = "uwp")]
+        {
+            let _ = event_loop;
+            return false;
+        }
+        #[cfg(not(target_vendor = "uwp"))]
+        {
         if self.surfaces.is_empty() {
             return false;
         }
@@ -627,6 +634,7 @@ impl<'a> Split<'a> {
             }
         }
         changed
+        }
     }
 
     /// A window other than Window 1 was closed: its players leave, P1 goes back to Window 1.
