@@ -1,0 +1,32 @@
+name: Xbox UWP (MSIX)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-msix:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust nightly with rust-src
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build UWP staticlib and MSIX
+        shell: powershell
+        run: .\packaging\xbox-uwp\build_uwp.ps1 -Configuration Release -PackageAppx
+
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HorizonUWP-x64-msix
+          path: |
+            packaging/xbox-uwp/AppPackages/HorizonUWP/HorizonUWP_0.1.0.0_x64_Test/*.msix
+            packaging/xbox-uwp/AppPackages/HorizonUWP/HorizonUWP_0.1.0.0_x64_Test/Dependencies/x64/*.appx
+          if-no-files-found: error

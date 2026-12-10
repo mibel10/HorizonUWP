@@ -216,6 +216,35 @@ pub unsafe extern "C" fn horizon_uwp_key_event(
     app.host.key_event(virtual_key, pressed);
 }
 
+/// Forward the active Xbox/UWP gamepad state from `Windows.Gaming.Input.Gamepad`.
+///
+/// # Safety
+/// `app` must be a valid pointer returned by `horizon_uwp_init`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_uwp_gamepad_state(
+    app: *mut HorizonApp,
+    connected: bool,
+    buttons: u32,
+    left_x: f32,
+    left_y: f32,
+    right_x: f32,
+    right_y: f32,
+    left_trigger: f32,
+    right_trigger: f32,
+) {
+    if app.is_null() {
+        return;
+    }
+    let app = unsafe { &mut *app };
+    app.host.gamepad_state(
+        connected,
+        buttons,
+        [left_x, left_y],
+        [right_x, right_y],
+        [left_trigger, right_trigger],
+    );
+}
+
 /// Advance one frame and render. Returns `false` when the host should exit.
 ///
 /// # Safety

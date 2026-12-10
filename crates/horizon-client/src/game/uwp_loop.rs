@@ -2,6 +2,7 @@
 
 use super::event_loop::EventLoopCtl;
 use super::loading_window::{loading_frame, loading_renderer};
+use super::{App, Game, Loading, Options, Progress, Settings, mods, startup_menu};
 use horizon_client::Result;
 use horizon_client::gfx::{RenderWindow, Renderer};
 use horizon_client::graphics::GraphicsApi;
@@ -10,6 +11,7 @@ use horizon_client::logging;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
+use std::time::Instant;
 use winit::event_loop::ControlFlow;
 use winit::keyboard::KeyCode;
 
@@ -134,9 +136,10 @@ pub struct UwpHost {
     local_folder: PathBuf,
     resources_dir: PathBuf,
     saves_dir: PathBuf,
-    boot: HudAtlas,
-    renderer: Option<Renderer>,
+    app: Option<App>,
+    fallback_renderer: Option<Renderer>,
     pending_keys: Vec<(KeyCode, bool)>,
+    uwp_pad: Option<horizon_client::gamepad::PadState>,
     ctl: UwpLoopCtl,
 }
 
@@ -152,10 +155,13 @@ impl UwpHost {
         horizon_threads::jobs::configure(4);
 
         let saves_dir = local_folder.join("saves");
+        let _ = std::fs::create_dir_all(&saves_dir);
         let resources_dir = resolve_resources_dir(&local_folder, installed_location.as_deref());
 
         INIT_LOGGING.call_once(|| {
             logging::set_game_home(local_folder.clone());
+            logging::set_player_dir(local_folder.clone());
+            let _ = std::env::set_current_dir(&local_folder);
             logging::init(&local_folder, "Render thread");
             crate::crash::install(local_folder.clone(), "client");
             log::info!(
@@ -165,21 +171,48 @@ impl UwpHost {
             );
         });
 
+        super::install_native_hooks();
+        horizon_threads::put_helpers_behind();
+        horizon_threads::favour_current();
+
         let render_window = RenderWindow::from(window);
-        let boot = HudAtlas::boot();
-        let renderer = match loading_renderer(
-            render_window.clone(),
-            false,
-            Some(&boot),
-            None,
-            None,
-            GraphicsApi::Dx12,
-        ) {
-            Ok(renderer) => Some(renderer),
-            Err(error) => {
-                log::error!("Horizon UWP: failed to initialize DX12 renderer: {error}");
-                None
+        let size = render_window.inner_size();
+        let started = Instant::now();
+
+        let (app, fallback_renderer) = if resources_dir.join("horizon-resources.json").is_file() {
+            match Self::start_loading(&render_window, &resources_dir, [size.width, size.height], started) {
+                Ok(loading) => (Some(App::Loading(Box::new(loading))), None),
+                Err(error) => {
+                    log::error!("Horizon UWP: failed to start loader: {error}");
+                    let boot = HudAtlas::boot();
+                    let r = loading_renderer(
+                        render_window.clone(),
+                        false,
+                        Some(&boot),
+                        None,
+                        None,
+                        GraphicsApi::Dx12,
+                    )
+                    .ok();
+                    (None, r)
+                }
             }
+        } else {
+            log::error!(
+                "Horizon UWP: missing horizon-resources.json in {}",
+                resources_dir.display()
+            );
+            let boot = HudAtlas::boot();
+            let r = loading_renderer(
+                render_window.clone(),
+                false,
+                Some(&boot),
+                None,
+                None,
+                GraphicsApi::Dx12,
+            )
+            .ok();
+            (None, r)
         };
 
         Ok(Self {
@@ -187,10 +220,84 @@ impl UwpHost {
             local_folder,
             resources_dir,
             saves_dir,
-            boot,
-            renderer,
+            app,
+            fallback_renderer,
             pending_keys: Vec::new(),
+            uwp_pad: None,
             ctl: UwpLoopCtl::new(),
+        })
+    }
+
+    fn start_loading(
+        render_window: &RenderWindow,
+        resources_dir: &Path,
+        window_size: [u32; 2],
+        started: Instant,
+    ) -> Result<Loading> {
+        mods::register_components(resources_dir)?;
+        mods::register_standalone_models();
+        mods::register_layer_definitions();
+
+        let options_path = Game::options_path();
+        let first_launch = !options_path.exists();
+        let mut settings = Settings::load(&options_path);
+        super::unclean_start_recovery(&mut settings);
+        if first_launch {
+            // Balanced 1080p preset for Xbox One S on first launch.
+            settings.render_distance = 8;
+            settings.simulation_distance = 6;
+            settings.vsync = true;
+        }
+        settings.horizon.api = GraphicsApi::Dx12;
+        settings.file.set(
+            "startedCleanly",
+            horizon_client::options_file::V::Bool(false),
+        );
+        settings.save(&options_path);
+
+        let options = Options::for_uwp(resources_dir.to_path_buf(), window_size);
+        let progress = Progress::new();
+        let (receiver, loader) =
+            startup_menu::spawn_loader(&options, &settings, resources_dir, started, &progress)?;
+        let menu = startup_menu::StartupMenu::new(&options, None)?;
+        let boot = HudAtlas::boot();
+        let renderer = loading_renderer(
+            render_window.clone(),
+            false,
+            Some(&boot),
+            None,
+            None,
+            GraphicsApi::Dx12,
+        )?;
+        horizon_client::hud::GUI_SCALE.store(
+            settings.gui_scale,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+
+        Ok(Loading {
+            window: None,
+            render_window: Some(render_window.clone()),
+            renderer: Some(renderer),
+            boot,
+            gui: None,
+            settings,
+            fullscreen: horizon_client::window::FullscreenState::new(true),
+            video_modes: Default::default(),
+            options: Some(options),
+            vanilla_root: resources_dir.to_path_buf(),
+            pack_error: None,
+            started,
+            panorama_rotation: Default::default(),
+            progress,
+            receiver,
+            loaded: None,
+            delivered: false,
+            handle: Some(loader),
+            shown: false,
+            ui_at: None,
+            title_drawn: false,
+            menu,
+            error: None,
         })
     }
 
@@ -212,8 +319,24 @@ impl UwpHost {
 
     /// Resize the DX12 swapchain when `CoreWindow` changes size or DPI.
     pub fn resize(&mut self, width: u32, height: u32) {
-        if let Some(renderer) = &mut self.renderer {
-            renderer.resize(width.max(1), height.max(1));
+        let w = width.max(1);
+        let h = height.max(1);
+        match &mut self.app {
+            Some(App::Loading(loading)) => {
+                if let Some(renderer) = &mut loading.renderer {
+                    renderer.resize(w, h);
+                }
+            }
+            Some(App::Ready(split)) => {
+                if let Some(renderer) = &mut split.host.renderer {
+                    renderer.resize(w, h);
+                }
+            }
+            None => {
+                if let Some(renderer) = &mut self.fallback_renderer {
+                    renderer.resize(w, h);
+                }
+            }
         }
     }
 
@@ -224,6 +347,23 @@ impl UwpHost {
         }
     }
 
+    /// Update the active Xbox/UWP gamepad state from `Windows.Gaming.Input.Gamepad`.
+    pub fn gamepad_state(
+        &mut self,
+        connected: bool,
+        buttons: u32,
+        left: [f32; 2],
+        right: [f32; 2],
+        triggers: [f32; 2],
+    ) {
+        self.uwp_pad = connected.then_some(horizon_client::gamepad::PadState {
+            buttons,
+            left: [left[0].clamp(-1.0, 1.0), left[1].clamp(-1.0, 1.0)],
+            right: [right[0].clamp(-1.0, 1.0), right[1].clamp(-1.0, 1.0)],
+            triggers: [triggers[0].clamp(0.0, 1.0), triggers[1].clamp(0.0, 1.0)],
+        });
+    }
+
     /// Drain queued keyboard events translated for the current frame.
     pub fn take_pending_keys(&mut self) -> Vec<(KeyCode, bool)> {
         std::mem::take(&mut self.pending_keys)
@@ -231,8 +371,84 @@ impl UwpHost {
 
     /// Advance one frame and render. Returns `false` when the host should exit.
     pub fn tick_and_render(&mut self) -> bool {
-        if let Some(renderer) = &mut self.renderer {
-            let _ = &self.boot;
+        let keys = self.take_pending_keys();
+        if let Some(app) = &mut self.app {
+            match app {
+                App::Loading(loading) => {
+                    for (code, pressed) in keys {
+                        if pressed && code == KeyCode::Escape {
+                            self.ctl.exit();
+                            return false;
+                        }
+                    }
+                    if let Err(error) = loading.poll_menu_resources() {
+                        log::error!("Horizon UWP: menu resource load failed: {error}");
+                        self.ctl.exit();
+                        return false;
+                    }
+                    loading.draw();
+                    if loading.error.is_some() {
+                        if let Some(err) = &loading.error {
+                            log::error!("Horizon UWP: loading error: {err}");
+                        }
+                        self.ctl.exit();
+                        return false;
+                    }
+                    if !loading.menu.reload_packs && loading.ready_for_handoff()
+                        && let Some(loaded) = loading.loaded.take()
+                    {
+                        match loaded {
+                            Err(err) => {
+                                log::error!("Horizon UWP: loader failed: {err}");
+                                self.ctl.exit();
+                                return false;
+                            }
+                            Ok(loaded) => match loading.finish(loaded) {
+                                Ok(Some(split)) => {
+                                    *app = App::Ready(Box::new(split));
+                                }
+                                Ok(None) => {
+                                    self.ctl.exit();
+                                    return false;
+                                }
+                                Err(err) => {
+                                    log::error!("Horizon UWP: handoff failed: {err}");
+                                    self.ctl.exit();
+                                    return false;
+                                }
+                            },
+                        }
+                    }
+                }
+                App::Ready(split) => {
+                    for (code, pressed) in keys {
+                        if pressed {
+                            split.host.physical_keys.insert(code);
+                        } else {
+                            split.host.physical_keys.remove(&code);
+                        }
+                        let _ = split.host.mapped_key_event(code, pressed, false);
+                    }
+                    split.host.pad.feed = self.uwp_pad;
+                    if self.uwp_pad.is_some() {
+                        split.host.pad.style = horizon_client::gamepad::GlyphStyle::Xbox;
+                        if split.host.pad.device.is_none() {
+                            split.host.pad.device = Some(horizon_client::controller_ui::Device {
+                                name: "Xbox Controller".to_owned(),
+                                vendor: Some(0x045E),
+                                product: None,
+                            });
+                        }
+                    }
+                    split.host.idle(&self.ctl);
+                }
+            }
+        } else if let Some(renderer) = &mut self.fallback_renderer {
+            for (code, pressed) in keys {
+                if pressed && code == KeyCode::Escape {
+                    self.ctl.exit();
+                }
+            }
             let batch = HudBatch::new([renderer.config.width, renderer.config.height]);
             let frame = loading_frame(&batch);
             if let Err(error) = renderer.render(&frame) {
@@ -244,6 +460,9 @@ impl UwpHost {
 
     /// Request graceful shutdown and save state.
     pub fn shutdown(&mut self) {
+        if let Some(App::Ready(split)) = &mut self.app {
+            split.host.shut_down();
+        }
         self.ctl.exit();
     }
 }

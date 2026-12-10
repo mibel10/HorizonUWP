@@ -36,6 +36,17 @@ void horizon_uwp_key_event(
     std::uint32_t virtual_key,
     bool pressed);
 
+void horizon_uwp_gamepad_state(
+    HorizonApp* app,
+    bool connected,
+    std::uint32_t buttons,
+    float left_x,
+    float left_y,
+    float right_x,
+    float right_y,
+    float left_trigger,
+    float right_trigger);
+
 bool horizon_uwp_tick_and_render(HorizonApp* app);
 
 void horizon_uwp_audio_render(

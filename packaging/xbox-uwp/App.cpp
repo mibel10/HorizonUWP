@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <windows.h>
@@ -13,6 +16,7 @@
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.Graphics.Display.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.System.h>
@@ -78,6 +82,7 @@ public:
     }
 
     void Stop() {
+        std::lock_guard<std::mutex> lock(m_mutex);
         m_running.store(false, std::memory_order_release);
         if (m_source) {
             m_source->Stop(0);
@@ -104,6 +109,7 @@ public:
     void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT) override {}
 
     void STDMETHODCALLTYPE OnBufferEnd(void* context) override {
+        std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_running.load(std::memory_order_acquire)) {
             return;
         }
@@ -129,6 +135,7 @@ private:
     IXAudio2* m_xaudio = nullptr;
     IXAudio2MasteringVoice* m_master = nullptr;
     IXAudio2SourceVoice* m_source = nullptr;
+    std::mutex m_mutex;
     std::atomic<bool> m_running{false};
     std::array<std::array<float, kFramesPerBuffer * kChannels>, kBufferCount> m_buffers{};
 };
@@ -137,12 +144,18 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
     HorizonApp* m_app = nullptr;
     XAudio2Output m_audio;
     bool m_closed = false;
+    bool m_visible = true;
 
     IFrameworkView CreateView() {
         return *this;
     }
 
-    void Initialize(CoreApplicationView const&) {}
+    void Initialize(CoreApplicationView const&) {
+        CoreApplication::Suspending([](IInspectable const&, SuspendingEventArgs const& args) {
+            auto deferral = args.SuspendingOperation().GetDeferral();
+            deferral.Complete();
+        });
+    }
 
     void Load(hstring const&) {}
 
@@ -207,6 +220,10 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
             }
         });
 
+        window.VisibilityChanged([this](CoreWindow const&, VisibilityChangedEventArgs const& args) {
+            m_visible = args.Visible();
+        });
+
         window.Closed([this](CoreWindow const&, CoreWindowEventArgs const&) {
             m_closed = true;
         });
@@ -218,9 +235,49 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
 
         auto dispatcher = window.Dispatcher();
         while (!m_closed) {
-            dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-            if (m_app && !horizon_uwp_tick_and_render(m_app)) {
-                m_closed = true;
+            if (m_visible) {
+                dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+                if (m_app) {
+                    auto pads = winrt::Windows::Gaming::Input::Gamepad::Gamepads();
+                    if (pads.Size() > 0) {
+                        using GB = winrt::Windows::Gaming::Input::GamepadButtons;
+                        auto reading = pads.GetAt(0).GetCurrentReading();
+                        std::uint32_t buttons = 0;
+                        auto has = [&](GB flag) { return (reading.Buttons & flag) == flag; };
+                        if (has(GB::A)) buttons |= (1u << 0);
+                        if (has(GB::B)) buttons |= (1u << 1);
+                        if (has(GB::X)) buttons |= (1u << 2);
+                        if (has(GB::Y)) buttons |= (1u << 3);
+                        if (has(GB::LeftShoulder)) buttons |= (1u << 4);
+                        if (has(GB::RightShoulder)) buttons |= (1u << 5);
+                        if (has(GB::View)) buttons |= (1u << 8);
+                        if (has(GB::Menu)) buttons |= (1u << 9);
+                        if (has(GB::LeftThumbstick)) buttons |= (1u << 10);
+                        if (has(GB::RightThumbstick)) buttons |= (1u << 11);
+                        if (has(GB::DPadUp)) buttons |= (1u << 12);
+                        if (has(GB::DPadDown)) buttons |= (1u << 13);
+                        if (has(GB::DPadLeft)) buttons |= (1u << 14);
+                        if (has(GB::DPadRight)) buttons |= (1u << 15);
+                        horizon_uwp_gamepad_state(
+                            m_app,
+                            true,
+                            buttons,
+                            static_cast<float>(reading.LeftThumbstickX),
+                            static_cast<float>(reading.LeftThumbstickY),
+                            static_cast<float>(reading.RightThumbstickX),
+                            static_cast<float>(reading.RightThumbstickY),
+                            static_cast<float>(reading.LeftTrigger),
+                            static_cast<float>(reading.RightTrigger));
+                    } else {
+                        horizon_uwp_gamepad_state(m_app, false, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+                    }
+                    if (!horizon_uwp_tick_and_render(m_app)) {
+                        m_closed = true;
+                    }
+                }
+            } else {
+                dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessOneAndAllPending);
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
             }
         }
     }

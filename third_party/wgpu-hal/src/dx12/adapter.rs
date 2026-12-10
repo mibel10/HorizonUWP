@@ -3,6 +3,8 @@ use core::{ptr, sync::atomic::AtomicU64};
 use std::thread;
 
 use parking_lot::Mutex;
+#[cfg(not(target_vendor = "uwp"))]
+use windows::Win32::UI::WindowsAndMessaging;
 use windows::{
     core::Interface as _,
     Win32::{
@@ -13,7 +15,6 @@ use windows::{
         },
         Foundation::{GetLastError, ERROR_NO_MORE_ITEMS},
         Graphics::{Direct3D, Direct3D12, Dxgi},
-        UI::WindowsAndMessaging,
     },
 };
 
@@ -1294,16 +1295,25 @@ impl crate::Adapter for super::Adapter {
                 | SurfaceTarget::VisualFromWndHandle {
                     handle: wnd_handle, ..
                 } => {
-                    let mut rect = Default::default();
-                    if unsafe { WindowsAndMessaging::GetClientRect(wnd_handle, &mut rect) }.is_ok()
+                    #[cfg(not(target_vendor = "uwp"))]
                     {
-                        Some(wgt::Extent3d {
-                            width: (rect.right - rect.left) as u32,
-                            height: (rect.bottom - rect.top) as u32,
-                            depth_or_array_layers: 1,
-                        })
-                    } else {
-                        log::warn!("Unable to get the window client rect");
+                        let mut rect = Default::default();
+                        if unsafe { WindowsAndMessaging::GetClientRect(wnd_handle, &mut rect) }
+                            .is_ok()
+                        {
+                            Some(wgt::Extent3d {
+                                width: (rect.right - rect.left) as u32,
+                                height: (rect.bottom - rect.top) as u32,
+                                depth_or_array_layers: 1,
+                            })
+                        } else {
+                            log::warn!("Unable to get the window client rect");
+                            None
+                        }
+                    }
+                    #[cfg(target_vendor = "uwp")]
+                    {
+                        let _ = wnd_handle;
                         None
                     }
                 }
@@ -1402,6 +1412,17 @@ impl crate::Adapter for super::Adapter {
 }
 
 fn get_adapter_pci_info(vendor_id: u32, device_id: u32) -> String {
+    #[cfg(target_vendor = "uwp")]
+    {
+        let _ = (vendor_id, device_id);
+        String::new()
+    }
+    #[cfg(not(target_vendor = "uwp"))]
+    get_adapter_pci_info_desktop(vendor_id, device_id)
+}
+
+#[cfg(not(target_vendor = "uwp"))]
+fn get_adapter_pci_info_desktop(vendor_id: u32, device_id: u32) -> String {
     // SAFETY: SetupDiGetClassDevsW is called with valid parameters
     let device_info_set = unsafe {
         match SetupDiGetClassDevsW(Some(&GUID_DEVCLASS_DISPLAY), None, None, DIGCF_PRESENT) {
