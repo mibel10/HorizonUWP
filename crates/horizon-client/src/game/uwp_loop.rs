@@ -243,9 +243,13 @@ impl UwpHost {
         let mut settings = Settings::load(&options_path);
         super::unclean_start_recovery(&mut settings);
         if first_launch {
-            // Balanced 1080p preset for Xbox One S on first launch.
-            settings.render_distance = 8;
-            settings.simulation_distance = 6;
+            // Performance-tuned 60 FPS preset for Xbox One S on first launch.
+            settings.render_distance = 6;
+            settings.simulation_distance = 5;
+            settings.graphics_preset = "fast".into();
+            settings.clouds = "fast".into();
+            settings.particles = 1;
+            settings.entity_distance = 0.75;
             settings.vsync = true;
         }
         settings.horizon.api = GraphicsApi::Dx12;

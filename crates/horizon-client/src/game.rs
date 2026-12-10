@@ -545,8 +545,103 @@ use winit::{
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
-    window::{CursorGrabMode, Window, WindowId},
+    window::{CursorGrabMode, WindowId},
 };
+#[cfg(not(target_vendor = "uwp"))]
+pub(super) use winit::window::Window as PlatformWindow;
+#[cfg(not(target_vendor = "uwp"))]
+use PlatformWindow as Window;
+
+#[cfg(target_vendor = "uwp")]
+pub(super) struct PlatformWindow(std::convert::Infallible);
+#[cfg(target_vendor = "uwp")]
+use PlatformWindow as Window;
+
+#[cfg(target_vendor = "uwp")]
+impl PlatformWindow {
+    pub(super) fn id(&self) -> WindowId {
+        match self.0 {}
+    }
+    pub(super) fn inner_size(&self) -> winit::dpi::PhysicalSize<u32> {
+        match self.0 {}
+    }
+    pub(super) fn scale_factor(&self) -> f64 {
+        match self.0 {}
+    }
+    pub(super) fn outer_position(
+        &self,
+    ) -> std::result::Result<winit::dpi::PhysicalPosition<i32>, winit::error::NotSupportedError>
+    {
+        match self.0 {}
+    }
+    pub(super) fn set_outer_position<P: Into<winit::dpi::Position>>(&self, _position: P) {
+        match self.0 {}
+    }
+    pub(super) fn request_inner_size<S: Into<winit::dpi::Size>>(
+        &self,
+        _size: S,
+    ) -> Option<winit::dpi::PhysicalSize<u32>> {
+        match self.0 {}
+    }
+    pub(super) fn request_redraw(&self) {
+        match self.0 {}
+    }
+    pub(super) fn set_visible(&self, _visible: bool) {
+        match self.0 {}
+    }
+    pub(super) fn set_title(&self, _title: &str) {
+        match self.0 {}
+    }
+    pub(super) fn set_fullscreen(&self, _fullscreen: Option<winit::window::Fullscreen>) {
+        match self.0 {}
+    }
+    pub(super) fn fullscreen(&self) -> Option<winit::window::Fullscreen> {
+        match self.0 {}
+    }
+    pub(super) fn focus_window(&self) {
+        match self.0 {}
+    }
+    pub(super) fn current_monitor(&self) -> Option<winit::monitor::MonitorHandle> {
+        match self.0 {}
+    }
+    pub(super) fn available_monitors(
+        &self,
+    ) -> impl Iterator<Item = winit::monitor::MonitorHandle> {
+        match self.0 {}
+        #[allow(unreachable_code)]
+        std::iter::empty()
+    }
+    pub(super) fn set_cursor_visible(&self, _visible: bool) {
+        match self.0 {}
+    }
+    pub(super) fn set_cursor_grab(
+        &self,
+        _mode: CursorGrabMode,
+    ) -> std::result::Result<(), winit::error::ExternalError> {
+        match self.0 {}
+    }
+    pub(super) fn set_cursor_position<P: Into<winit::dpi::Position>>(
+        &self,
+        _position: P,
+    ) -> std::result::Result<(), winit::error::ExternalError> {
+        match self.0 {}
+    }
+    pub(super) fn set_cursor(&self, _cursor: impl Into<winit::window::Cursor>) {
+        match self.0 {}
+    }
+    pub(super) fn is_minimized(&self) -> Option<bool> {
+        match self.0 {}
+    }
+    pub(super) fn is_maximized(&self) -> bool {
+        match self.0 {}
+    }
+    pub(super) fn set_maximized(&self, _maximized: bool) {
+        match self.0 {}
+    }
+    pub(super) fn set_resizable(&self, _resizable: bool) {
+        match self.0 {}
+    }
+}
 
 /// The time a frame spends uploading chunk meshes when the player set no
 /// Chunk Updates or Upload Budget: a burst past it waits for the next frames.
@@ -559,7 +654,7 @@ const AUTO_UPLOAD_TIME_ARRIVING: Duration = Duration::from_millis(6);
 const AUTO_UPLOADS_AT_ONCE: usize = 8;
 
 #[derive(Clone)]
-struct Options {
+pub(super) struct Options {
     resources: PathBuf,
     distance: i32,
     distance_override: Option<i32>,
@@ -634,6 +729,49 @@ struct Options {
     session_stdin: bool,
 }
 impl Options {
+    #[cfg(any(feature = "uwp", target_vendor = "uwp"))]
+    pub(super) fn for_uwp(resources: PathBuf, window_size: [u32; 2]) -> Self {
+        Self {
+            resources,
+            distance: 6,
+            distance_override: None,
+            seed: 0,
+            creative: false,
+            test_terrain: false,
+            pregen: false,
+            frames: None,
+            paced_by_split: false,
+            split_guest: false,
+            split_in_main_window: false,
+            world_frames: None,
+            screenshot_after: None,
+            timeout: Duration::from_secs(60),
+            report: None,
+            world: None,
+            look: None,
+            time: None,
+            weather: None,
+            dimension: None,
+            no_pause: false,
+            control: None,
+            spikes: None,
+            offscreen: false,
+            headless: false,
+            window_size,
+            server: None,
+            player_name: None,
+            dedicated: None,
+            transfers: None,
+            benchmark: None,
+            dev_mods: Vec::new(),
+            execution_role: execution_role::ExecutionRole::Client,
+            fullscreen: true,
+            game_dir: None,
+            quick_play: None,
+            session_file: None,
+            session_stdin: false,
+        }
+    }
     /// The name to join servers with: the one given, else the offline name kept
     /// next to options.txt (created on first use).
     fn player_name(&self) -> String {
@@ -2741,7 +2879,7 @@ struct Game<'a> {
     screen: Screen,
     observed_screen: Option<native_hooks::ObservedScreen>,
     window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    pub(super) renderer: Option<Renderer>,
     /// Avoid an endless rebuild loop if the new device is lost as well.
     last_device_recovery: Option<Instant>,
     /// CPU geometry storage retained across frames, including empty/title frames.
@@ -12758,6 +12896,7 @@ impl Game<'_> {
             graphics: s.graphics_preset.clone(),
         };
         // Again now: on Wayland the window is on a screen only once it has been shown.
+        #[cfg(not(target_vendor = "uwp"))]
         if let Some(window) = &self.window {
             horizon_client::telemetry::note_display(window);
         }
@@ -14637,6 +14776,7 @@ impl Game<'_> {
         horizon_client::ui_theme::reset_atlas();
     }
 
+    #[cfg(not(target_vendor = "uwp"))]
     fn new_renderer(&self, window: Arc<Window>) -> Result<Renderer> {
         self.renderer_for(window, &self.pack, &self.gui)
     }
@@ -14679,25 +14819,33 @@ impl Game<'_> {
         let screenshot = old.screenshot.take();
         let screenshot_result = old.screenshot_result.take();
         drop(old);
-        let mut renderer = build_renderer(
-            window,
-            self.options.offscreen,
-            &self.pack,
-            &self.gui,
-            None,
-            None,
-            self.settings.horizon.api,
-            self.settings.horizon.translucent_batching,
-            self.settings.horizon.wide_frame(),
-            shader_packs::picked_pack_shape(&self.settings),
-            (
-                self.settings.file.int("textureFiltering"),
-                self.settings.file.int("maxAnisotropyBit"),
-            ),
-        )?;
-        renderer.screenshot = screenshot;
-        renderer.screenshot_result = screenshot_result;
-        self.renderer = Some(renderer);
+        #[cfg(target_vendor = "uwp")]
+        {
+            let _ = (window, screenshot, screenshot_result);
+            return Err("device recovery is unsupported on UWP".into());
+        }
+        #[cfg(not(target_vendor = "uwp"))]
+        {
+            let mut renderer = build_renderer(
+                window,
+                self.options.offscreen,
+                &self.pack,
+                &self.gui,
+                None,
+                None,
+                self.settings.horizon.api,
+                self.settings.horizon.translucent_batching,
+                self.settings.horizon.wide_frame(),
+                shader_packs::picked_pack_shape(&self.settings),
+                (
+                    self.settings.file.int("textureFiltering"),
+                    self.settings.file.int("maxAnisotropyBit"),
+                ),
+            )?;
+            renderer.screenshot = screenshot;
+            renderer.screenshot_result = screenshot_result;
+            self.renderer = Some(renderer);
+        }
         self.forget_atlas_slots();
         self.clear_lod();
         self.pending_uploads.clear();
@@ -14716,6 +14864,12 @@ impl Game<'_> {
         pack: &PackResources,
         gui: &UiResources,
     ) -> Result<Renderer> {
+        #[cfg(target_vendor = "uwp")]
+        {
+            let _ = (window, pack, gui);
+            Err("renderer_for is unsupported on UWP".into())
+        }
+        #[cfg(not(target_vendor = "uwp"))]
         build_renderer(
             window,
             self.options.offscreen,
@@ -17026,56 +17180,63 @@ fn autosave_interval(rate: f32) -> i64 {
 }
 impl ApplicationHandler for Game<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
+        #[cfg(target_vendor = "uwp")]
+        {
+            let _ = event_loop;
         }
-        debug_keys::warm_debug_cpu();
-        // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
-        let fullscreen = self.settings.fullscreen || self.options.fullscreen;
-        let size = self.options.window_size.map(f64::from);
-        self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
-        let attributes = horizon_client::window::with_horizon_icon(
-            Window::default_attributes().with_title("Horizon"),
-        );
-        // Wayland names the window by its app id, which the horizon.desktop entry matches.
-        #[cfg(target_os = "linux")]
-        let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-            attributes, "horizon", "horizon",
-        );
-        // `--offscreen` renders into a texture: its window would only show white.
-        let window_step = startup::step("window.create");
-        let window = match event_loop.create_window(
-            attributes
-                .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
-                .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
-                .with_visible(!self.options.offscreen),
-        ) {
-            Ok(w) => Arc::new(w),
-            Err(e) => {
-                self.error = Some(e.into());
-                event_loop.exit();
+        #[cfg(not(target_vendor = "uwp"))]
+        {
+            if self.window.is_some() {
                 return;
             }
-        };
-        horizon_client::window::settle_created_fullscreen(&window, fullscreen);
-        drop(window_step);
-        horizon_client::telemetry::note_display(&window);
-        match self.new_renderer(window.clone()) {
-            Ok(r) => {
-                self.renderer = Some(r);
-                self.world_renderer_ready = true;
+            debug_keys::warm_debug_cpu();
+            // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
+            let fullscreen = self.settings.fullscreen || self.options.fullscreen;
+            let size = self.options.window_size.map(f64::from);
+            self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+            let attributes = horizon_client::window::with_horizon_icon(
+                Window::default_attributes().with_title("Horizon"),
+            );
+            // Wayland names the window by its app id, which the horizon.desktop entry matches.
+            #[cfg(target_os = "linux")]
+            let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+                attributes, "horizon", "horizon",
+            );
+            // `--offscreen` renders into a texture: its window would only show white.
+            let window_step = startup::step("window.create");
+            let window = match event_loop.create_window(
+                attributes
+                    .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
+                    .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
+                    .with_visible(!self.options.offscreen),
+            ) {
+                Ok(w) => Arc::new(w),
+                Err(e) => {
+                    self.error = Some(e.into());
+                    event_loop.exit();
+                    return;
+                }
+            };
+            horizon_client::window::settle_created_fullscreen(&window, fullscreen);
+            drop(window_step);
+            horizon_client::telemetry::note_display(&window);
+            match self.new_renderer(window.clone()) {
+                Ok(r) => {
+                    self.renderer = Some(r);
+                    self.world_renderer_ready = true;
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    event_loop.exit();
+                    return;
+                }
             }
-            Err(e) => {
-                self.error = Some(e);
-                event_loop.exit();
-                return;
-            }
+            self.window = Some(window);
+            self.ime_allowed = false;
+            self.ime_area = None;
+            self.apply_settings();
+            self.previous = Instant::now();
         }
-        self.window = Some(window);
-        self.ime_allowed = false;
-        self.ime_area = None;
-        self.apply_settings();
-        self.previous = Instant::now();
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
@@ -18729,6 +18890,13 @@ impl Game<'_> {
                 Ok(false) => {
                     if let Some(window) = &self.window {
                         window.request_redraw();
+                    } else if cfg!(target_vendor = "uwp") {
+                        self.handle_window_event(
+                            event_loop,
+                            WindowId::dummy(),
+                            WindowEvent::RedrawRequested,
+                            input_trace::InputOrigin::Game,
+                        );
                     }
                     // Yield between polls even when disk I/O is slow.
                     event_loop.set_control_flow(ControlFlow::WaitUntil(
@@ -18790,8 +18958,8 @@ impl Game<'_> {
             } else {
                 w.request_redraw();
             }
-        } else if self.options.headless {
-            // The headless loop paces the frames itself (`run_headless`).
+        } else if self.options.headless || cfg!(target_vendor = "uwp") {
+            // The headless/UWP loop paces the frames itself.
             self.handle_window_event(
                 event_loop,
                 WindowId::dummy(),
@@ -19615,12 +19783,12 @@ const STAGE_LINES: [&str; 10] = [
 
 /// The background loader's checkpoint, read by the loading screen each frame.
 #[derive(Clone)]
-struct Progress {
+pub(super) struct Progress {
     value: Arc<AtomicU32>,
     lines: &'static [&'static str],
 }
 impl Progress {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(&STAGE_LINES)
     }
     fn with(lines: &'static [&'static str]) -> Self {
@@ -20398,7 +20566,7 @@ fn load_world_rest(
 /// A title-shaped frame: black clear and panorama, only the HUD is drawn.
 /// The window's `HWND`, for the boot screen's GDI paint (`horizon_threads`):
 /// the raw handle read is safe, the paint is not.
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(target_vendor = "uwp")))]
 fn hwnd(window: &Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
     match window.window_handle() {
@@ -20467,34 +20635,35 @@ fn run_event_loop(mut game: Game<'_>) -> Result<()> {
 }
 
 /// The loading screen's state while the worker loads the resources.
-struct Loading {
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+pub(super) struct Loading {
+    pub(super) window: Option<Arc<Window>>,
+    pub(super) render_window: Option<horizon_client::gfx::RenderWindow>,
+    pub(super) renderer: Option<Renderer>,
     /// The boot screen's atlas, until the pack's GUI atlas replaces it.
-    boot: horizon_client::hud::HudAtlas,
-    gui: Option<UiResources>,
-    settings: Settings,
-    fullscreen: horizon_client::window::FullscreenState,
-    video_modes: horizon_client::window::VideoModeList,
-    options: Option<Options>,
-    vanilla_root: PathBuf,
-    pack_error: Option<String>,
-    started: Instant,
-    panorama_rotation: horizon_client::gfx::panorama::Rotation,
-    progress: Progress,
-    receiver: Receiver<LoaderMsg>,
-    loaded: Option<std::result::Result<Loaded, String>>,
+    pub(super) boot: horizon_client::hud::HudAtlas,
+    pub(super) gui: Option<UiResources>,
+    pub(super) settings: Settings,
+    pub(super) fullscreen: horizon_client::window::FullscreenState,
+    pub(super) video_modes: horizon_client::window::VideoModeList,
+    pub(super) options: Option<Options>,
+    pub(super) vanilla_root: PathBuf,
+    pub(super) pack_error: Option<String>,
+    pub(super) started: Instant,
+    pub(super) panorama_rotation: horizon_client::gfx::panorama::Rotation,
+    pub(super) progress: Progress,
+    pub(super) receiver: Receiver<LoaderMsg>,
+    pub(super) loaded: Option<std::result::Result<Loaded, String>>,
     /// The loader's `Done` arrived: its channel closing afterwards is expected.
-    delivered: bool,
-    handle: Option<JoinHandle<()>>,
-    shown: bool,
+    pub(super) delivered: bool,
+    pub(super) handle: Option<JoinHandle<()>>,
+    pub(super) shown: bool,
     /// When the menu bundle arrived (`set_ui`), and whether a title frame with
     /// it was presented since: the world renderer waits for that frame
     /// (`ready_for_handoff`).
-    ui_at: Option<Instant>,
-    title_drawn: bool,
-    menu: startup_menu::StartupMenu,
-    error: Option<Box<dyn std::error::Error>>,
+    pub(super) ui_at: Option<Instant>,
+    pub(super) title_drawn: bool,
+    pub(super) menu: startup_menu::StartupMenu,
+    pub(super) error: Option<Box<dyn std::error::Error>>,
 }
 /// How long the handoff waits for the first title frame before building the
 /// world renderer anyway (a hidden window may never be asked to redraw).
@@ -20503,102 +20672,110 @@ impl Loading {
     /// The world renderer is built on the main thread, so building it before
     /// the title is on the screen holds the title back by that build. Wait for
     /// one title frame first, unless a world is waiting to open.
-    fn ready_for_handoff(&self) -> bool {
+    pub(super) fn ready_for_handoff(&self) -> bool {
         self.title_drawn
             || self.menu.pending.is_some()
             || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
     }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
+        #[cfg(target_vendor = "uwp")]
+        {
+            let _ = event_loop;
         }
-        // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
-        let fullscreen =
-            self.settings.fullscreen || self.options.as_ref().is_some_and(|o| o.fullscreen);
-        let size = self
-            .options
-            .as_ref()
-            .map_or([1280, 720], |o| o.window_size)
-            .map(f64::from);
-        self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
-        let attributes = horizon_client::window::with_horizon_icon(
-            Window::default_attributes().with_title("Horizon"),
-        );
-        // Wayland names the window by its app id, which the horizon.desktop entry matches.
-        #[cfg(target_os = "linux")]
-        let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-            attributes, "horizon", "horizon",
-        );
-        // `--offscreen` renders into a texture: its window would only show white.
-        let window_step = startup::step("window.create");
-        let window = match event_loop.create_window(
-            attributes
-                .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
-                .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
-                .with_visible(!self.options.as_ref().is_some_and(|o| o.offscreen)),
-        ) {
-            Ok(w) => Arc::new(w),
-            Err(e) => {
-                self.error = Some(e.into());
-                event_loop.exit();
+        #[cfg(not(target_vendor = "uwp"))]
+        {
+            if self.window.is_some() {
                 return;
             }
-        };
-        horizon_client::window::settle_created_fullscreen(&window, fullscreen);
-        drop(window_step);
-        horizon_client::telemetry::note_display(&window);
-        // The renderer takes seconds to build and winit's window sits white
-        // until the first frame presents, so paint the boot screen on it and
-        // keep repainting it as the console's lines arrive; the wgpu frames
-        // redraw the same design when they start. GDI is unsafe:
-        // horizon-threads holds it (this crate forbids unsafe code).
-        #[cfg(target_os = "windows")]
-        let boot_paint_stop = hwnd(&window).map(|hwnd| {
-            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let repaint_stop = stop.clone();
-            std::thread::spawn(move || {
-                while !repaint_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    horizon_threads::boot_paint::paint(
-                        hwnd,
-                        horizon_theme::fonts::GEIST_SEMIBOLD,
-                        horizon_theme::fonts::GEIST_MONO,
-                        &horizon_client::logging::recent_lines(),
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(300));
+            // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
+            let fullscreen =
+                self.settings.fullscreen || self.options.as_ref().is_some_and(|o| o.fullscreen);
+            let size = self
+                .options
+                .as_ref()
+                .map_or([1280, 720], |o| o.window_size)
+                .map(f64::from);
+            self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+            let attributes = horizon_client::window::with_horizon_icon(
+                Window::default_attributes().with_title("Horizon"),
+            );
+            // Wayland names the window by its app id, which the horizon.desktop entry matches.
+            #[cfg(target_os = "linux")]
+            let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+                attributes, "horizon", "horizon",
+            );
+            // `--offscreen` renders into a texture: its window would only show white.
+            let window_step = startup::step("window.create");
+            let window = match event_loop.create_window(
+                attributes
+                    .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
+                    .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
+                    .with_visible(!self.options.as_ref().is_some_and(|o| o.offscreen)),
+            ) {
+                Ok(w) => Arc::new(w),
+                Err(e) => {
+                    self.error = Some(e.into());
+                    event_loop.exit();
+                    return;
                 }
+            };
+            horizon_client::window::settle_created_fullscreen(&window, fullscreen);
+            drop(window_step);
+            horizon_client::telemetry::note_display(&window);
+            // The renderer takes seconds to build and winit's window sits white
+            // until the first frame presents, so paint the boot screen on it and
+            // keep repainting it as the console's lines arrive; the wgpu frames
+            // redraw the same design when they start. GDI is unsafe:
+            // horizon-threads holds it (this crate forbids unsafe code).
+            #[cfg(all(target_os = "windows", not(target_vendor = "uwp")))]
+            let boot_paint_stop = hwnd(&window).map(|hwnd| {
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let repaint_stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !repaint_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        horizon_threads::boot_paint::paint(
+                            hwnd,
+                            horizon_theme::fonts::GEIST_SEMIBOLD,
+                            horizon_theme::fonts::GEIST_MONO,
+                            &horizon_client::logging::recent_lines(),
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                    }
+                });
+                stop
             });
-            stop
-        });
-        let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
-        let boot_step = startup::step("renderer.boot");
-        match loading_renderer(
-            window.clone(),
-            offscreen,
-            Some(&self.boot),
-            None,
-            None,
-            self.settings.horizon.api,
-        ) {
-            Ok(r) => self.renderer = Some(r),
-            Err(e) => {
-                #[cfg(target_os = "windows")]
-                if let Some(stop) = &boot_paint_stop {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
+            let boot_step = startup::step("renderer.boot");
+            match loading_renderer(
+                window.clone(),
+                offscreen,
+                Some(&self.boot),
+                None,
+                None,
+                self.settings.horizon.api,
+            ) {
+                Ok(r) => self.renderer = Some(r),
+                Err(e) => {
+                    #[cfg(all(target_os = "windows", not(target_vendor = "uwp")))]
+                    if let Some(stop) = &boot_paint_stop {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    self.error = Some(e);
+                    event_loop.exit();
+                    return;
                 }
-                self.error = Some(e);
-                event_loop.exit();
-                return;
             }
+            drop(boot_step);
+            // The wgpu frames take the window over: stop the boot paint thread
+            // before the first one presents.
+            #[cfg(all(target_os = "windows", not(target_vendor = "uwp")))]
+            if let Some(stop) = &boot_paint_stop {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            horizon_client::hud::GUI_SCALE.store(self.settings.gui_scale, Ordering::Relaxed);
+            self.render_window = Some(window.clone().into());
+            self.window = Some(window);
         }
-        drop(boot_step);
-        // The wgpu frames take the window over: stop the boot paint thread
-        // before the first one presents.
-        #[cfg(target_os = "windows")]
-        if let Some(stop) = &boot_paint_stop {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        horizon_client::hud::GUI_SCALE.store(self.settings.gui_scale, Ordering::Relaxed);
-        self.window = Some(window);
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, mut event: WindowEvent) {
         if self.window.as_ref().is_none_or(|w| w.id() != id) {
@@ -20622,7 +20799,16 @@ impl Loading {
         self.title_drawn = false;
         horizon_client::ui_theme::reset_atlas();
         self.apply_menu_settings();
-        let Some(window) = self.window.clone() else {
+        let window = if let Some(rw) = self.render_window.clone() {
+            rw
+        } else {
+            #[cfg(not(target_vendor = "uwp"))]
+            if let Some(w) = self.window.clone() {
+                w.into()
+            } else {
+                return;
+            }
+            #[cfg(target_vendor = "uwp")]
             return;
         };
         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
@@ -20675,7 +20861,7 @@ impl Loading {
         }
         event_loop.set_control_flow(ControlFlow::Poll);
     }
-    fn draw(&mut self) {
+    pub(super) fn draw(&mut self) {
         let Some(size) = self
             .renderer
             .as_ref()
@@ -20710,7 +20896,7 @@ impl Loading {
             );
         }
     }
-    fn finish(&mut self, loaded: Loaded) -> Result<Option<split::Split<'static>>> {
+    pub(super) fn finish(&mut self, loaded: Loaded) -> Result<Option<split::Split<'static>>> {
         let handoff_at = Instant::now();
         let mut options = self.options.take().ok_or("loading already finished")?;
         options.resources = loaded.root.clone();
@@ -20718,7 +20904,18 @@ impl Loading {
         options.world = None;
         options.server = None;
         let gui = self.gui.take().ok_or("missing menu bundle")?;
-        let window = self.window.clone().ok_or("window closed")?;
+        let render_window = if let Some(rw) = self.render_window.clone() {
+            rw
+        } else {
+            #[cfg(not(target_vendor = "uwp"))]
+            {
+                self.window.clone().ok_or("window closed")?.into()
+            }
+            #[cfg(target_vendor = "uwp")]
+            {
+                return Err("window closed".into());
+            }
+        };
         // Keep the loader's device and swap in the real textures in one step.
         if let Some(renderer) = &mut self.renderer {
             renderer.release_surface();
@@ -20726,7 +20923,7 @@ impl Loading {
         let renderer_at = Instant::now();
         let renderer = startup::time("renderer.world", || {
             build_renderer(
-                window.clone(),
+                render_window,
                 options.offscreen,
                 &loaded.pack,
                 &gui,
@@ -20778,7 +20975,7 @@ impl Loading {
         };
         drop(game_step);
         let game_ms = game_at.elapsed().as_millis();
-        game.window = Some(window);
+        game.window = self.window.clone();
         game.renderer = Some(renderer);
         game.world_renderer_ready = true;
         game.fullscreen = self.fullscreen;
@@ -20804,7 +21001,7 @@ impl Loading {
 
 /// The application: the loading screen until the resources are ready, then
 /// the game itself, on the same event loop and window.
-enum App {
+pub(super) enum App {
     Loading(Box<Loading>),
     Ready(Box<split::Split<'static>>),
 }
@@ -20931,7 +21128,7 @@ fn damaged_prepared(root: &std::path::Path) -> Option<String> {
 /// ("resetting fullscreen mode") so a start that died on the display mode can
 /// come back; the resource packs are rolled back only when their load fails
 /// (`rollbackResourcePacks`), not here. True when the last start was unclean.
-fn unclean_start_recovery(settings: &mut Settings) -> bool {
+pub(super) fn unclean_start_recovery(settings: &mut Settings) -> bool {
     // Vanilla's field defaults true: only an explicit `false` is an unclean
     // start; an options file that never had the key is not one.
     let unclean = matches!(
@@ -20960,6 +21157,7 @@ fn run_loading(
     let menu = startup_menu::StartupMenu::new(&options, pack_error.as_deref())?;
     let loading = Loading {
         window: None,
+        render_window: None,
         renderer: None,
         boot: horizon_client::hud::HudAtlas::boot(),
         gui: None,
@@ -21011,15 +21209,7 @@ fn run_loading(
 
 pub use launch_api::{UsageError, exit_code};
 
-pub fn run_with() -> Result<()> {
-    let Some(mut options) = Options::read()? else {
-        return Ok(());
-    };
-    if options.execution_role == execution_role::ExecutionRole::DedicatedServer
-        && !dedicated::preflight(&mut options)?
-    {
-        return Ok(());
-    }
+pub(super) fn install_native_hooks() {
     // The packets the server sends its players reach the mods that ask (native_packets.rs).
     let _ = horizon_client::lan::conn::SERVER_PACKET.set(Game::native_server_packet);
     let _ = horizon_client::lan::conn::ENTITY_DATA_TO.set(Game::native_entity_data_to);
@@ -21031,6 +21221,18 @@ pub fn run_with() -> Result<()> {
     let _ = horizon_client::lan::hub::PLAYER_MOVE.set(Game::native_player_move);
     let _ = horizon_client::lan::hub::PLAYER_TELEPORT.set(Game::native_player_teleport);
     let _ = horizon_client::block_contact::TRAMPLE.set(Game::native_trample);
+}
+
+pub fn run_with() -> Result<()> {
+    let Some(mut options) = Options::read()? else {
+        return Ok(());
+    };
+    if options.execution_role == execution_role::ExecutionRole::DedicatedServer
+        && !dedicated::preflight(&mut options)?
+    {
+        return Ok(());
+    }
+    install_native_hooks();
     // Before any worker starts: on Linux they go behind the server thread
     // and the render thread.
     horizon_threads::put_helpers_behind();
