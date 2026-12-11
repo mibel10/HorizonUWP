@@ -573,12 +573,13 @@ mod offline_tests {
     }
 
     #[test]
-    fn no_instance_name_leaves_the_command_as_it_was() {
+    fn no_instance_name_plays_as_the_saved_choice() {
         crate::account::clear_launch_offline();
         let a = accounts();
         let mut cmd = Command::new("game");
         apply_offline(&mut cmd, &a, None);
-        assert!(args(&cmd).is_empty());
+        // No instance name of its own: the saved choice plays, as `player_for` resolves it.
+        assert_eq!(args(&cmd), ["--name", "Other"]);
         assert_eq!(a.name_arg(), Some("Other"));
         crate::account::clear_launch_offline();
     }

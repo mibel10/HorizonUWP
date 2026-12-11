@@ -629,12 +629,19 @@ pub fn install_state_status(value: &serde_json::Value) -> InstallState {
     {
         return InstallState::Done;
     }
-    let progress = json_field(value, &["Progress", "progress"])
-        .and_then(|s| s.parse::<f64>().ok())
-        .or_else(|| {
-            value
-                .as_object()
-                .and_then(|o| o.values().find_map(|v| v.as_f64()))
+    let progress = ["Progress", "Percent", "Percentage"]
+        .iter()
+        .find_map(|name| {
+            value.as_object().and_then(|object| {
+                object
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .and_then(|(_, field)| {
+                        field
+                            .as_f64()
+                            .or_else(|| field.as_str().and_then(|s| s.parse::<f64>().ok()))
+                    })
+            })
         })
         .map(|n| n.round().clamp(0., 100.) as u8);
     if !word.is_empty() || progress.is_some() {

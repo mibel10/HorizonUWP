@@ -890,7 +890,7 @@ mod offline_name_tests {
         let (home, data) = (root.join("home"), root.join("data"));
         player_home_like(&home);
         create_in(&home, &data, "Survival", None, None).unwrap();
-        for bad in ["ab", "has space", "waytoolongname17", "no-dash"] {
+        for bad in ["ab", "has space", "waytoolongname177", "no-dash"] {
             assert!(set_offline_name_in(&home, &data, "Survival", Some(bad)).is_err(), "{bad}");
         }
         assert!(edit_in(&home, &data, "Survival", |m| {
