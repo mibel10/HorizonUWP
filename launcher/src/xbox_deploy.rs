@@ -5,19 +5,15 @@
 //! password the player set in Dev Home (HTTP Basic). The upload writes only into the app's
 //! `LocalState` folder on the console, which is the game's `LocalFolder` once running.
 //!
-//! Endpoint confidence (public Device Portal API, from memory; no console was available to
-//! check against while writing this):
-//!
-//! - `GET /api/os/deviceinfo` — high confidence: the documented device-info endpoint.
-//! - `POST /api/app/packagemanager/package` (multipart) — high/medium: the documented
-//!   package-install endpoint; the file part is named `file`.
-//! - `GET /api/app/packagemanager/state` — medium/low: install-progress polling seen in
-//!   portal clients. Polled best-effort after a 202 (see `install_package`).
-//! - File Explorer upload/create-folder and app launch paths — low: plausible portal paths
-//!   (`/api/os/fileexplorer/...`, `/api/app/launch`), kept as named constants at the top so
-//!   fixing them against a real console is a one-line change. Query/form fields carry the
-//!   remote path twice (URL query and a `path` form field) so either spelling the portal
-//!   expects is present.
+//! Endpoints and wire formats follow Microsoft's own Windows Device Portal wrapper
+//! (`AppDeployment`, `AppFileExplorer`, `TaskManager`): packages install in one
+//! multipart POST (main, dependencies, certificate; each part named after its file),
+//! install state is polled until its `Success` body says done (204 while installing),
+//! files upload to `api/filesystem/apps/file` with `knownfolderid`/`path`/
+//! `packagefullname` in the query (no separate mkdir: the path creates the folders),
+//! and apps launch through `api/taskmanager/app` with base64 `appid`/`package` form
+//! fields. The package's full name, family and app id are resolved from the portal's
+//! installed-package list.
 //!
 //! The portal serves a self-signed certificate for the console's IP address, which no
 //! normal chain/host validation accepts; `portal_agent` is the only agent in the launcher
@@ -33,22 +29,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The Device Portal's HTTPS port on a console.
 pub const DEFAULT_PORT: u16 = 11443;
-/// `GET`: device information (the wizard's first check). High confidence.
+/// `GET`: device information (the wizard's first check).
 pub const DEVICE_INFO_PATH: &str = "/api/os/deviceinfo";
-/// `POST` multipart: install an `.appx`/`.msix` package. High/medium confidence.
+/// `POST` multipart: install packages (main, dependencies, certificate in one body,
+/// each part named after its file; `?package=` names the main package file).
 pub const PACKAGE_INSTALL_PATH: &str = "/api/app/packagemanager/package";
-/// `GET`: install progress after a 202 from [`PACKAGE_INSTALL_PATH`]. Medium/low confidence.
+/// `GET`: installed packages, to resolve a package's full name on the console.
+pub const PACKAGES_PATH: &str = "/api/app/packagemanager/packages";
+/// `GET`: install progress after [`PACKAGE_INSTALL_PATH`]: 204 while installing,
+/// 200 with a `Success` body when finished (the portal's own client polls this).
 pub const PACKAGE_STATE_PATH: &str = "/api/app/packagemanager/state";
-/// `POST` multipart: upload one file through the File Explorer API. Low confidence.
-pub const FILE_UPLOAD_PATH: &str = "/api/os/fileexplorer/upload";
-/// `POST`: create a folder through the File Explorer API. Low confidence.
-pub const FILE_MKDIR_PATH: &str = "/api/os/fileexplorer/makedir";
-/// `POST`: launch an installed app. Low confidence.
-pub const APP_LAUNCH_PATH: &str = "/api/app/launch";
-/// The multipart field a package file is sent under.
-pub const PACKAGE_FILE_FIELD: &str = "file";
-/// The multipart field an uploaded file is sent under.
-pub const UPLOAD_FILE_FIELD: &str = "file";
+/// `POST` multipart: upload one file into a known folder (`knownfolderid`, `path`
+/// and `packagefullname` ride in the query; the part is named after the file).
+pub const FILE_UPLOAD_PATH: &str = "/api/filesystem/apps/file";
+/// `POST` form: launch an installed app (`appid` and `package`, base64 encoded).
+pub const APP_LAUNCH_PATH: &str = "/api/taskmanager/app";
 /// The resources folder name the game looks for inside its `LocalFolder`
 /// (the client's `resolve_resources_dir`): the assets tree goes up under it,
 /// extracted - the console cannot unzip an archive for the game.
@@ -57,7 +52,7 @@ pub const RESOURCES_DIR_NAME: &str = "horizon-26.3";
 /// (only for manual portal transfers; the wizard uploads the tree itself).
 pub const ASSETS_ARCHIVE_NAME: &str = "assets.zip";
 /// How long `install_package` waits for the portal to report a finished install.
-pub const INSTALL_POLL_TIMEOUT: Duration = Duration::from_secs(300);
+pub const INSTALL_POLL_TIMEOUT: Duration = Duration::from_secs(900);
 /// Between install-state polls.
 pub const INSTALL_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -76,7 +71,9 @@ pub struct XdpConfig {
     pub username: String,
     /// The Device Portal password, for HTTP Basic.
     pub password: String,
-    /// The package family name of the Xbox build (`LocalAppData\<this>\LocalState`).
+    /// The package's Identity Name (the manifest `Name`, e.g. `HorizonUWP`): used to
+    /// find it in the portal's installed-package list, which resolves the full name,
+    /// family and app id the upload/launch calls need.
     pub package_family: String,
 }
 
@@ -156,27 +153,61 @@ pub fn device_info_url(base: &str) -> String {
     format!("{base}{DEVICE_INFO_PATH}")
 }
 
-pub fn package_install_url(base: &str) -> String {
-    format!("{base}{PACKAGE_INSTALL_PATH}")
+pub fn package_install_url(base: &str, package_name: &str) -> String {
+    format!(
+        "{base}{PACKAGE_INSTALL_PATH}?package={}",
+        url_encode(package_name)
+    )
+}
+
+pub fn packages_url(base: &str) -> String {
+    format!("{base}{PACKAGES_PATH}")
 }
 
 pub fn package_state_url(base: &str) -> String {
     format!("{base}{PACKAGE_STATE_PATH}")
 }
 
-/// File Explorer upload URL for `remote_path` (its path spelling rides in the query).
-pub fn file_upload_url(base: &str, remote_path: &str) -> String {
-    format!("{base}{FILE_UPLOAD_PATH}?path={}", url_encode(remote_path))
+/// Filesystem upload URL: known folder, sub-path (leading `/`) and the package's
+/// full name ride in the query, as the portal's own client sends them.
+pub fn file_upload_url(base: &str, sub_path: &str, package_full_name: &str) -> String {
+    format!(
+        "{base}{FILE_UPLOAD_PATH}?knownfolderid=LocalAppData&path={}&packagefullname={}",
+        url_encode(sub_path),
+        url_encode(package_full_name)
+    )
 }
 
-/// File Explorer create-folder URL for `remote_path`.
-pub fn create_dir_url(base: &str, remote_path: &str) -> String {
-    format!("{base}{FILE_MKDIR_PATH}?path={}", url_encode(remote_path))
+pub fn launch_app_url(base: &str) -> String {
+    format!("{base}{APP_LAUNCH_PATH}")
 }
 
-/// App launch URL, naming the package family in the query as well as the body.
-pub fn launch_app_url(base: &str, package_family: &str) -> String {
-    format!("{base}{APP_LAUNCH_PATH}?package={}", url_encode(package_family))
+/// The folder part of a `LocalState` remote path, as the filesystem API's `path`
+/// query value (leading `/`): `LocalAppData/<family>/LocalState/<dirs>/<file>`
+/// becomes `/LocalState/<dirs>`. A path without a LocalState segment keeps its
+/// parent folder under `/LocalState`.
+pub fn local_state_sub_path(remote_path: &str) -> String {
+    let rel = remote_path.replace('\\', "/");
+    let after = rel
+        .split("/LocalState/")
+        .nth(1)
+        .map(str::to_string)
+        .unwrap_or_else(|| rel.trim_start_matches('/').to_string());
+    let dir = match after.rsplit_once('/') {
+        Some((dir, _file)) => dir,
+        None => "",
+    };
+    if dir.is_empty() {
+        "/LocalState".to_string()
+    } else {
+        format!("/LocalState/{dir}")
+    }
+}
+
+/// The portal's `Hex64Encode`: plain base64 of the UTF-8 bytes, as the launch
+/// form fields (`appid`/`package`) carry it.
+pub fn hex64_encode(text: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(text)
 }
 
 /// A remote path inside the app's `LocalState`, relative parts kept and made safe:
@@ -240,6 +271,48 @@ pub fn parse_device_info(value: &serde_json::Value) -> DeviceInfo {
         platform: json_field(value, &["PlatformName", "platform", "Platform"]).map(str::to_owned),
         os_version: json_field(value, &["OSVersion", "osVersion", "Version"]).map(str::to_owned),
     }
+}
+
+/// One installed package as the portal lists it (`api/app/packagemanager/packages`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstalledPackage {
+    /// Manifest Identity Name (e.g. `HorizonUWP`).
+    pub name: String,
+    /// Full name (e.g. `HorizonUWP_0.1.0.0_x64_<publisher hash>`).
+    pub full_name: String,
+    /// Package family name (`<name>_<publisher hash>`).
+    pub family: String,
+    /// Package-relative app id (the manifest Application Id, e.g. `App`).
+    pub app_id: String,
+}
+
+pub fn parse_installed_packages(value: &serde_json::Value) -> Vec<InstalledPackage> {
+    fn field(entry: &serde_json::Value, names: &[&str]) -> String {
+        json_field(entry, names).unwrap_or_default().to_string()
+    }
+    let Some(list) = value
+        .as_object()
+        .and_then(|object| {
+            object
+                .iter()
+                .find(|(key, _)| {
+                    key.eq_ignore_ascii_case("InstalledPackages")
+                        || key.eq_ignore_ascii_case("Packages")
+                })
+                .and_then(|(_, field)| field.as_array())
+        })
+        .or_else(|| value.as_array())
+    else {
+        return Vec::new();
+    };
+    list.iter()
+        .map(|entry| InstalledPackage {
+            name: field(entry, &["Name", "name"]),
+            full_name: field(entry, &["PackageFullName", "FullName", "fullName"]),
+            family: field(entry, &["PackageFamilyName", "FamilyName", "familyName"]),
+            app_id: field(entry, &["PackageRelativeId", "AppId", "appId"]),
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -495,34 +568,29 @@ impl Read for SegmentReader {
     }
 }
 
-/// The streaming form of [`build_multipart`] for one file on disk: field parts, the
-/// file part, then the closing boundary, with the exact total length for
-/// `Content-Length` and progress.
-fn multipart_file_stream(
+/// Streaming multipart for whole files, one part per file named after the file
+/// itself (`name="<file>"; filename="<file>"`) — the shape the portal's package
+/// install (main, dependencies, certificate in one body) and file upload expect.
+fn multipart_files_stream(
     boundary: &str,
-    fields: &[(&str, &str)],
-    file_field: &str,
-    file_path: &Path,
-    content_type: &str,
+    files: &[PathBuf],
 ) -> Result<(SegmentReader, u64), String> {
-    let file = fs::File::open(file_path).map_err(|e| format!("{}: {e}", file_path.display()))?;
-    let file_len = file.metadata().map_err(|e| e.to_string())?.len();
-    let filename = file_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
     let mut total = 0u64;
     let mut segments: VecDeque<Box<dyn Read + Send>> = VecDeque::new();
-    for (name, value) in fields {
-        let header = field_header(boundary, name, value);
-        total += header.len() as u64;
+    for file_path in files {
+        let file = fs::File::open(file_path)
+            .map_err(|e| format!("{}: {e}", file_path.display()))?;
+        let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+        let filename = file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        let header = file_header(boundary, &filename, &filename, "application/octet-stream");
+        total += header.len() as u64 + file_len + 2; // the CRLF after the file data
         segments.push_back(Box::new(io::Cursor::new(header)));
+        segments.push_back(Box::new(file));
+        segments.push_back(Box::new(io::Cursor::new(b"\r\n".to_vec())));
     }
-    let header = file_header(boundary, file_field, &filename, content_type);
-    total += header.len() as u64 + file_len + 2; // the CRLF after the file data
-    segments.push_back(Box::new(io::Cursor::new(header)));
-    segments.push_back(Box::new(file));
-    segments.push_back(Box::new(io::Cursor::new(b"\r\n".to_vec())));
     let closing = closing_boundary(boundary);
     total += closing.len() as u64;
     segments.push_back(Box::new(io::Cursor::new(closing)));
@@ -551,16 +619,65 @@ pub fn is_dependency_package(path: &Path) -> bool {
 /// Every dependency package beside `main` in its folder, sorted by name.
 pub fn dependency_packages(folder: &Path, main: &Path) -> Vec<PathBuf> {
     let main_name = main.file_name().map(|n| n.to_os_string());
-    let mut found: Vec<PathBuf> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && is_dependency_package(p))
-        .filter(|p| main_name.is_none() || p.file_name().map(|n| n.to_os_string()) != main_name)
-        .collect();
+    // The packaged build nests them under Dependencies/x64; a loose folder keeps
+    // them beside the package. Both spellings are looked in.
+    let mut dirs = vec![folder.to_path_buf()];
+    for sub in ["Dependencies", "Dependencies/x64"] {
+        let nested = folder.join(sub);
+        if nested.is_dir() {
+            dirs.push(nested);
+        }
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in &dirs {
+        found.extend(
+            fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && is_dependency_package(p))
+                .filter(|p| {
+                    main_name.is_none() || p.file_name().map(|n| n.to_os_string()) != main_name
+                }),
+        );
+    }
     found.sort();
+    found.dedup();
     found
+}
+
+/// The signing certificate beside a package, when there is one: the portal takes
+/// it as one more part of the install body (the CI artifact carries it).
+pub fn find_certificate(input: &Path, main: &Path) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if input.is_dir() {
+        dirs.push(input.to_path_buf());
+    }
+    if let Some(parent) = main.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    if input.is_file() {
+        if let Some(parent) = input.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in &dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cer"))
+                {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().next()
 }
 
 /// The one package to install from a folder: bundles first, then `.msix`, then
@@ -615,10 +732,36 @@ pub fn install_state_status(value: &serde_json::Value) -> InstallState {
         .unwrap_or_default();
     let detail = json_field(
         value,
-        &["CodeText", "codeText", "Message", "message", "Error", "error"],
+        &[
+            "CodeText",
+            "codeText",
+            "Reason",
+            "reason",
+            "Message",
+            "message",
+            "Error",
+            "error",
+        ],
     )
     .unwrap_or("the portal reported a failed install")
     .to_string();
+    // The portal's own state shape: {"Code":..,"CodeText":..,"Reason":..,"Success":bool},
+    // polled as HTTP 204 while installing and 200 with this body when finished.
+    if let Some(success) = value
+        .as_object()
+        .and_then(|object| {
+            object
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("Success"))
+        })
+        .and_then(|(_, field)| field.as_bool())
+    {
+        return if success {
+            InstallState::Done
+        } else {
+            InstallState::Failed(detail)
+        };
+    }
     if word.contains("fail") || word.contains("error") {
         return InstallState::Failed(detail);
     }
@@ -700,10 +843,6 @@ pub trait XboxPortal {
         progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), String>;
 
-    /// Create one folder on the console (best effort inside `upload_tree` callers
-    /// that then upload into it).
-    fn create_remote_dir(&self, remote_path: &str) -> Result<(), String>;
-
     /// Ask the portal to launch the installed app.
     fn launch_app(&self, package_family: &str) -> Result<(), String>;
 }
@@ -715,6 +854,9 @@ pub struct DevicePortalClient {
     agent: ureq::Agent,
     poll_interval: Duration,
     poll_timeout: Duration,
+    /// The installed package resolved from the portal's list, once (full name,
+    /// family and app id drive the upload and launch calls).
+    resolved: std::sync::OnceLock<InstalledPackage>,
 }
 
 impl DevicePortalClient {
@@ -724,11 +866,36 @@ impl DevicePortalClient {
             config,
             poll_interval: INSTALL_POLL_INTERVAL,
             poll_timeout: INSTALL_POLL_TIMEOUT,
+            resolved: std::sync::OnceLock::new(),
         }
     }
 
     pub fn config(&self) -> &XdpConfig {
         &self.config
+    }
+
+    /// The installed package matching `name` (the manifest Identity Name in
+    /// `XdpConfig::package_family`), resolved once from the portal's package list.
+    fn installed_package(&self, name: &str) -> Result<&InstalledPackage, String> {
+        if let Some(package) = self.resolved.get() {
+            return Ok(package);
+        }
+        let url = packages_url(&self.config.base_url());
+        let response = self.done(self.request("GET", &url).call())?;
+        let text = response.into_string().map_err(|e| e.to_string())?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("The Xbox's answer was not understood: {e}"))?;
+        let package = parse_installed_packages(&value)
+            .into_iter()
+            .find(|package| package.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| {
+                format!(
+                    "{name} is not installed on the Xbox yet. Install it first, then send the assets."
+                )
+            })?;
+        // Another thread may have resolved it meanwhile; the stored one wins.
+        let _ = self.resolved.set(package);
+        Ok(self.resolved.get().expect("just set"))
     }
 
     fn request(&self, method: &str, url: &str) -> ureq::Request {
@@ -793,6 +960,43 @@ impl DevicePortalClient {
             std::thread::sleep(self.poll_interval);
         }
     }
+
+    /// One multipart POST with every file (main first, then dependencies and the
+    /// certificate; each part named after its file, `?package=` naming the main
+    /// file), then poll the state endpoint until the portal reports done.
+    fn install_packages(
+        &self,
+        files: &[PathBuf],
+        progress: &mut (dyn FnMut(Progress) + Send),
+    ) -> Result<(), String> {
+        let Some(main) = files.first() else {
+            return Err("No package to install.".into());
+        };
+        let main_name = main
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let boundary = multipart_boundary();
+        let (stream, total) = multipart_files_stream(&boundary, files)?;
+        let url = package_install_url(&self.config.base_url(), &main_name);
+        let counting = Counting {
+            inner: Box::new(stream),
+            total,
+            sent: 0,
+            last_percent: 0,
+            report: progress,
+        };
+        self.done(
+            self.request("POST", &url)
+                .set(
+                    "Content-Type",
+                    &format!("multipart/form-data; boundary={boundary}"),
+                )
+                .set("Content-Length", &total.to_string())
+                .send(counting),
+        )?;
+        self.wait_for_install()
+    }
 }
 
 impl XboxPortal for DevicePortalClient {
@@ -813,35 +1017,8 @@ impl XboxPortal for DevicePortalClient {
         if !package.is_file() {
             return Err(format!("{} is not a package file.", package.display()));
         }
-        let boundary = multipart_boundary();
-        let (stream, total) = multipart_file_stream(
-            &boundary,
-            &[],
-            PACKAGE_FILE_FIELD,
-            package,
-            "application/octet-stream",
-        )?;
-        let url = package_install_url(&self.config.base_url());
-        let counting = Counting {
-            inner: Box::new(stream),
-            total,
-            sent: 0,
-            last_percent: 0,
-            report: progress,
-        };
-        let accepted = self.done(
-            self.request("POST", &url)
-                .set(
-                    "Content-Type",
-                    &format!("multipart/form-data; boundary={boundary}"),
-                )
-                .set("Content-Length", &total.to_string())
-                .send(counting),
-        )?;
-        if accepted.status() == 202 {
-            self.wait_for_install()?;
-        }
-        Ok(())
+        let files = [package.to_path_buf()];
+        self.install_packages(&files, progress)
     }
 
     fn install_package_folder(
@@ -850,10 +1027,12 @@ impl XboxPortal for DevicePortalClient {
         progress: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), String> {
         let (dependencies, main) = resolve_packages(input)?;
-        for dependency in &dependencies {
-            self.install_package(dependency, progress)?;
+        let mut files = vec![main.clone()];
+        files.extend(dependencies);
+        if let Some(certificate) = find_certificate(input, &main) {
+            files.push(certificate);
         }
-        self.install_package(&main, progress)
+        self.install_packages(&files, progress)
     }
 
     fn upload_file(
@@ -865,15 +1044,12 @@ impl XboxPortal for DevicePortalClient {
         if !local.is_file() {
             return Err(format!("{} is not a file.", local.display()));
         }
+        let package = self.installed_package(&self.config.package_family)?;
+        let sub_path = local_state_sub_path(remote_path);
         let boundary = multipart_boundary();
-        let (stream, total) = multipart_file_stream(
-            &boundary,
-            &[("path", remote_path)],
-            UPLOAD_FILE_FIELD,
-            local,
-            "application/octet-stream",
-        )?;
-        let url = file_upload_url(&self.config.base_url(), remote_path);
+        let files = [local.to_path_buf()];
+        let (stream, total) = multipart_files_stream(&boundary, &files)?;
+        let url = file_upload_url(&self.config.base_url(), &sub_path, &package.full_name);
         let counting = Counting {
             inner: Box::new(stream),
             total,
@@ -910,16 +1086,10 @@ impl XboxPortal for DevicePortalClient {
             .map(|(_, p)| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
             .sum();
         let mut sent = 0u64;
-        // Folders first (the tree's own root included), then each file under its
-        // relative path; progress accumulates across the whole tree.
-        self.create_remote_dir(remote_dir)?;
-        let mut made: Vec<String> = Vec::new();
-        for dir in &ignored {
-            let remote = format!("{}/{dir}", remote_dir.trim_end_matches('/'));
-            if self.create_remote_dir(&remote).is_ok() {
-                made.push(remote);
-            }
-        }
+        // The portal creates the folders from each upload's path, so files go
+        // up directly under their relative paths; progress accumulates across
+        // the whole tree. Empty folders carry no files and are skipped.
+        let _ = &ignored;
         for (rel, path) in &files {
             let remote = format!("{}/{rel}", remote_dir.trim_end_matches('/'));
             let before = sent;
@@ -927,28 +1097,30 @@ impl XboxPortal for DevicePortalClient {
                 progress(Progress::new(before + p.sent.min(p.total), total));
             })?;
             sent += fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-            made.push(remote);
         }
-        let _ = made;
-        Ok(())
-    }
-
-    fn create_remote_dir(&self, remote_path: &str) -> Result<(), String> {
-        let url = create_dir_url(&self.config.base_url(), remote_path);
-        self.done(
-            self.request("POST", &url)
-                .send_form(&[("path", remote_path)]),
-        )?;
         Ok(())
     }
 
     fn launch_app(&self, package_family: &str) -> Result<(), String> {
-        let url = launch_app_url(&self.config.base_url(), package_family);
-        let body = serde_json::json!({
-            "package": package_family,
-            "packageFamilyName": package_family,
-        });
-        self.done(self.request("POST", &url).send_json(body))?;
+        let package = self.installed_package(package_family)?;
+        let app_id = if package.app_id.is_empty() {
+            "App"
+        } else {
+            &package.app_id
+        };
+        let aumid = format!("{}!{}", package.family, app_id);
+        let body = format!(
+            "appid={}&package={}",
+            url_encode(&hex64_encode(&aumid)),
+            url_encode(&hex64_encode(&package.full_name))
+        );
+        let url = launch_app_url(&self.config.base_url());
+        self.done(
+            self.request("POST", &url)
+                .set("Content-Type", "application/x-www-form-urlencoded")
+                .set("Content-Length", &body.len().to_string())
+                .send(io::Cursor::new(body.into_bytes())),
+        )?;
         Ok(())
     }
 }
@@ -1315,17 +1487,34 @@ mod tests {
             "https://192.168.1.20:11443/api/os/deviceinfo"
         );
         assert_eq!(
-            package_install_url(&config.base_url()),
-            "https://192.168.1.20:11443/api/app/packagemanager/package"
+            package_install_url(&config.base_url(), "Horizon UWP.msix"),
+            "https://192.168.1.20:11443/api/app/packagemanager/package?package=Horizon%20UWP.msix"
         );
         assert_eq!(
-            file_upload_url(&config.base_url(), "a b/c+d.txt"),
-            "https://192.168.1.20:11443/api/os/fileexplorer/upload?path=a%20b%2Fc%2Bd.txt"
+            packages_url(&config.base_url()),
+            "https://192.168.1.20:11443/api/app/packagemanager/packages"
         );
         assert_eq!(
-            launch_app_url(&config.base_url(), "Family_1"),
-            "https://192.168.1.20:11443/api/app/launch?package=Family_1"
+            file_upload_url(
+                &config.base_url(),
+                "/LocalState/horizon-26.3/a b",
+                "HorizonUWP_0.1.0.0_x64_Test"
+            ),
+            "https://192.168.1.20:11443/api/filesystem/apps/file?knownfolderid=LocalAppData&path=%2FLocalState%2Fhorizon-26.3%2Fa%20b&packagefullname=HorizonUWP_0.1.0.0_x64_Test"
         );
+        assert_eq!(
+            launch_app_url(&config.base_url()),
+            "https://192.168.1.20:11443/api/taskmanager/app"
+        );
+        assert_eq!(
+            local_state_sub_path("LocalAppData/Family_1/LocalState/horizon-26.3/assets/a.txt"),
+            "/LocalState/horizon-26.3/assets"
+        );
+        assert_eq!(
+            local_state_sub_path("LocalAppData/Family_1/LocalState/a.txt"),
+            "/LocalState"
+        );
+        assert_eq!(hex64_encode("App"), "QXBw");
         // A host typed with scheme or port loses both; a bare IPv6 stays whole.
         assert_eq!(normalize_host("https://10.0.0.2:11443/"), "10.0.0.2");
         assert_eq!(normalize_host("fe80::1"), "fe80::1");
@@ -1365,32 +1554,19 @@ mod tests {
         let root = scratch("multipart");
         put(&root.join("pkg.appx"), b"package-bytes");
         let boundary = "test-boundary";
-        let fields = [("path", "LocalState/assets.zip")];
-        let (mut stream, total) = multipart_file_stream(
-            boundary,
-            &fields,
-            "file",
-            &root.join("pkg.appx"),
-            "application/octet-stream",
-        )
-        .unwrap();
+        let (mut stream, total) =
+            multipart_files_stream(boundary, &[root.join("pkg.appx")]).unwrap();
         let mut streamed = Vec::new();
         stream.read_to_end(&mut streamed).unwrap();
         assert_eq!(streamed.len() as u64, total);
         let pure = build_multipart(
             boundary,
-            &[
-                MultipartPart::Field {
-                    name: "path",
-                    value: "LocalState/assets.zip",
-                },
-                MultipartPart::File {
-                    field: "file",
-                    filename: "pkg.appx",
-                    content_type: "application/octet-stream",
-                    data: b"package-bytes",
-                },
-            ],
+            &[MultipartPart::File {
+                field: "pkg.appx",
+                filename: "pkg.appx",
+                content_type: "application/octet-stream",
+                data: b"package-bytes",
+            }],
         );
         assert_eq!(streamed, pure);
         assert_eq!(multipart_escape("a\"b\r\nc"), "a_b__c");
@@ -1400,14 +1576,8 @@ mod tests {
     fn progress_reader_reports_through_the_upload() {
         let root = scratch("progress");
         put(&root.join("data.bin"), &vec![7u8; 1000]);
-        let (stream, total) = multipart_file_stream(
-            "b",
-            &[],
-            "file",
-            &root.join("data.bin"),
-            "application/octet-stream",
-        )
-        .unwrap();
+        let (stream, total) =
+            multipart_files_stream("b", &[root.join("data.bin")]).unwrap();
         let seen: Arc<Mutex<Vec<Progress>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
         let mut counting = Counting {
@@ -1465,6 +1635,26 @@ mod tests {
             install_state_status(&serde_json::json!({"State": "Failed", "CodeText": "bad package"})),
             InstallState::Failed(m) if m == "bad package"
         ));
+        assert_eq!(
+            install_state_status(&serde_json::json!({"Code": 0, "CodeText": "ok", "Success": true})),
+            InstallState::Done
+        );
+        assert!(matches!(
+            install_state_status(&serde_json::json!({"Code": 26, "CodeText": "bad package", "Reason": "nope", "Success": false})),
+            InstallState::Failed(m) if m == "bad package"
+        ));
+        let installed = parse_installed_packages(&serde_json::json!({
+            "InstalledPackages": [{
+                "Name": "HorizonUWP",
+                "PackageFullName": "HorizonUWP_0.1.0.0_x64_Test",
+                "PackageFamilyName": "HorizonUWP_test",
+                "PackageRelativeId": "App"
+            }]
+        }));
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].full_name, "HorizonUWP_0.1.0.0_x64_Test");
+        assert_eq!(installed[0].family, "HorizonUWP_test");
+        assert_eq!(installed[0].app_id, "App");
         assert_eq!(
             install_state_status(&serde_json::json!({"other": 1})),
             InstallState::Unknown
@@ -1525,11 +1715,6 @@ mod tests {
             Ok(())
         }
 
-        fn create_remote_dir(&self, remote_path: &str) -> Result<(), String> {
-            self.calls.lock().unwrap().push(format!("mkdir:{remote_path}"));
-            Ok(())
-        }
-
         fn launch_app(&self, package_family: &str) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("launch:{package_family}"));
             Ok(())
@@ -1587,9 +1772,6 @@ mod tests {
                 Ok(())
             }
             fn upload_tree(&self, _: &Path, _: &str, _: &mut (dyn FnMut(Progress) + Send)) -> Result<(), String> {
-                Ok(())
-            }
-            fn create_remote_dir(&self, _: &str) -> Result<(), String> {
                 Ok(())
             }
             fn launch_app(&self, _: &str) -> Result<(), String> {
