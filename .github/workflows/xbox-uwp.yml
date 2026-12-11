@@ -29,4 +29,5 @@ jobs:
           path: |
             packaging/xbox-uwp/AppPackages/HorizonUWP/HorizonUWP_0.1.0.0_x64_Test/*.msix
             packaging/xbox-uwp/AppPackages/HorizonUWP/HorizonUWP_0.1.0.0_x64_Test/Dependencies/x64/*.appx
+            packaging/xbox-uwp/HorizonUWP_TestKey.cer
           if-no-files-found: error

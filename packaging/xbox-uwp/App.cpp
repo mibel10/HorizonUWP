@@ -275,6 +275,10 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
                     if (!horizon_uwp_tick_and_render(m_app)) {
                         m_closed = true;
                     }
+                } else {
+                    // Init failed (see the log in LocalFolder): do not spin a
+                    // core for nothing while the window stays open.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 }
             } else {
                 dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessOneAndAllPending);
@@ -287,7 +291,9 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
 } // namespace
 
 int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    winrt::init_apartment();
+    // The CoreApplication UI thread must be STA; the default MTA here makes
+    // CoreApplication::Run fail with RPC_E_CHANGED_MODE at startup.
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
     CoreApplication::Run(make<App>());
     return 0;
 }

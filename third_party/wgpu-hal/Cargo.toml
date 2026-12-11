@@ -80,6 +80,7 @@ dx12 = [
     "windows/Win32_System_Kernel",
     "windows/Win32_System_Performance",
     "windows/Win32_System_Threading",
+    "windows/Win32_System_WinRT",
     "windows/Win32_UI_WindowsAndMessaging",
 ]
 fragile-send-sync-non-atomic-wasm = ["wgpu-types/fragile-send-sync-non-atomic-wasm"]

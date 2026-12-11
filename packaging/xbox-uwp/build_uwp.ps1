@@ -21,6 +21,13 @@ if (-not (Test-Path $CompilerDst)) {
     }
 }
 
+if ($PackageAppx -and -not (Test-Path $CompilerDst)) {
+    # FXC (the DX12 shader compiler wgpu uses on UWP) loads this DLL from the
+    # package at runtime; a package without it compiles no shaders and the
+    # game opens on a black screen. Fail the build instead of shipping that.
+    throw "d3dcompiler_47.dll (x64) not found next to this script; copy it from 'Windows Kits\10\Redist\D3D\x64'."
+}
+
 # 2. Build horizon_uwp.lib for x86_64-uwp-windows-msvc.
 if (-not $SkipRust) {
     $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"

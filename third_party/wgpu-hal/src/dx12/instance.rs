@@ -1,6 +1,7 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 
 use parking_lot::RwLock;
+use windows::core::Interface;
 use windows::Win32::{Foundation, Graphics::Dxgi};
 
 use super::SurfaceTarget;
@@ -135,32 +136,58 @@ impl crate::Instance for super::Instance {
             display_handle,
             raw_window_handle::RawDisplayHandle::Windows(_)
         ));
-        match window_handle {
+        // A UWP `CoreWindow` arrives as a WinRT handle; DXGI swapchains are
+        // still created from its HWND (via ICoreWindowInterop), as in the
+        // classic DirectX UWP template.
+        let window_hwnd = match window_handle {
             raw_window_handle::RawWindowHandle::Win32(handle) => {
                 // https://github.com/rust-windowing/raw-window-handle/issues/171
-                let handle = Foundation::HWND(handle.hwnd.get() as *mut _);
-                let target = match self.presentation_system {
-                    wgt::Dx12SwapchainKind::DxgiFromHwnd => SurfaceTarget::WndHandle(handle),
-                    wgt::Dx12SwapchainKind::DxgiFromVisual => SurfaceTarget::VisualFromWndHandle {
-                        handle,
-                        dcomp_state: Default::default(),
-                    },
-                };
-
-                Ok(super::Surface {
-                    factory: self.factory.clone(),
-                    factory_media: self.factory_media.clone(),
-                    target,
-                    supports_allow_tearing: self.supports_allow_tearing,
-                    swap_chain: RwLock::new(None),
-                    options: self.options.clone(),
-                    hdr_source: Some(auxil::dxgi::hdr::DxgiHdrSource::new(handle)),
-                })
+                Foundation::HWND(handle.hwnd.get() as *mut _)
             }
-            _ => Err(crate::InstanceError::new(format!(
-                "window handle {window_handle:?} is not a Win32 handle"
-            ))),
-        }
+            raw_window_handle::RawWindowHandle::WinRt(handle) => {
+                let raw = handle.core_window.as_ptr();
+                let Some(unknown) =
+                    (unsafe { windows::core::IUnknown::from_raw_borrowed(&raw) })
+                else {
+                    return Err(crate::InstanceError::new(
+                        String::from("WinRT window handle is null"),
+                    ));
+                };
+                let interop = unknown
+                    .cast::<windows::Win32::System::WinRT::ICoreWindowInterop>()
+                    .map_err(|error| {
+                        crate::InstanceError::new(format!(
+                            "WinRT window is not a CoreWindow: {error}"
+                        ))
+                    })?;
+                unsafe { interop.WindowHandle() }.map_err(|error| {
+                    crate::InstanceError::new(format!("CoreWindow has no HWND: {error}"))
+                })?
+            }
+            _ => {
+                return Err(crate::InstanceError::new(format!(
+                    "window handle {window_handle:?} is not a Win32 handle"
+                )));
+            }
+        };
+
+        let target = match self.presentation_system {
+            wgt::Dx12SwapchainKind::DxgiFromHwnd => SurfaceTarget::WndHandle(window_hwnd),
+            wgt::Dx12SwapchainKind::DxgiFromVisual => SurfaceTarget::VisualFromWndHandle {
+                handle: window_hwnd,
+                dcomp_state: Default::default(),
+            },
+        };
+
+        Ok(super::Surface {
+            factory: self.factory.clone(),
+            factory_media: self.factory_media.clone(),
+            target,
+            supports_allow_tearing: self.supports_allow_tearing,
+            swap_chain: RwLock::new(None),
+            options: self.options.clone(),
+            hdr_source: Some(auxil::dxgi::hdr::DxgiHdrSource::new(window_hwnd)),
+        })
     }
 
     unsafe fn enumerate_adapters(
