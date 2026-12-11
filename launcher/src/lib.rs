@@ -62,3 +62,5 @@ pub mod wardrobe;
 #[cfg(windows)]
 mod windows_runtime;
 pub mod worlds;
+pub mod xbox_deploy;
+pub mod xbox_page;

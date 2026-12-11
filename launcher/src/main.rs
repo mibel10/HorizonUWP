@@ -117,6 +117,8 @@ enum Page {
     /// Cosmetics to try on and buy (`wardrobe_page/shop.rs`), beside the Wardrobe and under the
     /// same rule. A plain tab: no badge, and it never opens by itself.
     Shop,
+    /// Install on Xbox over the Device Portal (`xbox_page.rs`), from this computer.
+    Xbox,
     Settings,
 }
 
@@ -133,6 +135,7 @@ impl Page {
             Ok("wardrobe") if horizon_cosmetics::forced() => Page::Wardrobe,
             Ok("shop") if horizon_cosmetics::forced() => Page::Shop,
             Ok("versions") => Page::Versions,
+            Ok("xbox") => Page::Xbox,
             Ok("settings") => Page::Settings,
             _ => Page::Play,
         };
@@ -146,13 +149,14 @@ impl Page {
 
     /// Every page, with its name and icon: the top bar shows all but Settings, which has its
     /// own button.
-    const ALL: [(Page, &'static str, &'static str); 7] = [
+    const ALL: [(Page, &'static str, &'static str); 8] = [
         (Page::Play, "Home", "home"),
         (Page::Mods, "Mods", "package"),
         (Page::Servers, "Servers", "server"),
         (Page::Wardrobe, "Wardrobe", "user"),
         (Page::Shop, "Shop", "bag"),
         (Page::Versions, "Versions", "archive"),
+        (Page::Xbox, "Xbox", "gamepad"),
         (Page::Settings, "Settings", "sliders"),
     ];
 
@@ -165,6 +169,53 @@ impl Page {
             _ => true,
         })
     }
+}
+
+/// The Install on Xbox wizard's portal address and credentials: the page has no text
+/// fields yet, so they come from the environment (`HORIZON_XBOX_HOST`, `HORIZON_XBOX_USER`,
+/// `HORIZON_XBOX_PASSWORD`, `HORIZON_XBOX_PACKAGE_FAMILY`), with the built package's family
+/// name from the Xbox build (`packaging/xbox-uwp/Package.appxmanifest`) as the default.
+fn xbox_config() -> horizon_launcher::xbox_deploy::XdpConfig {
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    horizon_launcher::xbox_deploy::XdpConfig::new(
+        env("HORIZON_XBOX_HOST"),
+        env("HORIZON_XBOX_USER"),
+        env("HORIZON_XBOX_PASSWORD"),
+        {
+            let family = env("HORIZON_XBOX_PACKAGE_FAMILY");
+            if family.is_empty() {
+                "HorizonUWP".to_string()
+            } else {
+                family
+            }
+        },
+    )
+}
+
+/// Where the Install on Xbox wizard finds the package: `HORIZON_XBOX_PACKAGE`, else the
+/// folder `build_uwp.ps1 -PackageAppx` fills in this checkout, else the packaging folder.
+fn xbox_package_input() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("HORIZON_XBOX_PACKAGE") {
+        return path.into();
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let built = cwd.join("packaging/xbox-uwp/AppPackages/HorizonUWP/HorizonUWP_0.1.0.0_x64_Test");
+    if built.is_dir() {
+        built
+    } else {
+        cwd.join("packaging/xbox-uwp")
+    }
+}
+
+/// Where the Install on Xbox wizard finds the prepared resources: `HORIZON_XBOX_ASSETS`,
+/// else this checkout's prepared 26.3 folder (`horizon-prepare`'s output).
+fn xbox_assets_dir() -> std::path::PathBuf {
+    if let Ok(path) = std::env::var("HORIZON_XBOX_ASSETS") {
+        return path.into();
+    }
+    std::env::current_dir()
+        .unwrap_or_default()
+        .join(".local/horizon-client/26.3")
 }
 
 /// The launcher's own update, as the footer and Settings show it.
@@ -355,6 +406,8 @@ struct Launcher {
     crash: Option<Crash>,
     /// The Servers page (`servers_page.rs`).
     servers: servers_page::Servers,
+    /// The Install on Xbox wizard (`xbox_page.rs`): PC-side Device Portal deploy.
+    xbox: gpui::Entity<horizon_launcher::xbox_page::XboxPage>,
     /// Its Friends over the internet panel (`internet.rs`).
     internet: internet::Internet,
     /// The window's own focus, so Tab reaches the controls when nothing else has the keyboard.
@@ -675,6 +728,13 @@ impl Launcher {
             client_home: None,
             crash: None,
             servers: servers_page::Servers::new(),
+            xbox: cx.new(|_| {
+                horizon_launcher::xbox_page::XboxPage::new(
+                    xbox_config(),
+                    xbox_package_input(),
+                    xbox_assets_dir(),
+                )
+            }),
             internet: internet::Internet::new(),
             root_focus: cx.focus_handle(),
             palette: None,
@@ -5300,6 +5360,14 @@ fn progress_bar(fraction: Option<(f32, f32)>, t: &Theme) -> Div {
     }
 }
 
+impl Launcher {
+    /// The Install on Xbox wizard page (`xbox_page.rs`): a plain column, all the work on
+    /// its own thread against the console's Device Portal.
+    fn xbox_page(&mut self, _cx: &mut Context<Self>) -> Div {
+        div().w_full().child(self.xbox.clone().into_any_element())
+    }
+}
+
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -5355,6 +5423,7 @@ impl Render for Launcher {
             Page::Servers => self.servers_page(cx),
             Page::Wardrobe => self.wardrobe_page(cx),
             Page::Shop => self.shop_page(cx),
+            Page::Xbox => self.xbox_page(cx),
             Page::Settings => self.settings_page(cx),
         };
         self.sky.free_replaced(window);
