@@ -1252,7 +1252,6 @@ impl WizardState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read as _;
     use std::sync::Mutex;
 
     fn scratch(name: &str) -> PathBuf {
@@ -1393,7 +1392,7 @@ mod tests {
     #[test]
     fn progress_reader_reports_through_the_upload() {
         let root = scratch("progress");
-        put(&root.join("data.bin"), vec![7u8; 1000]);
+        put(&root.join("data.bin"), &vec![7u8; 1000]);
         let (stream, total) = multipart_file_stream(
             "b",
             &[],

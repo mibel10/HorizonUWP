@@ -857,7 +857,7 @@ mod offline_name_tests {
     fn an_instance_name_is_kept_and_a_config_without_it_reads_as_none() {
         let root = scratch("kept");
         let (home, data) = (root.join("home"), root.join("data"));
-        fs::create_dir_all(home).unwrap();
+        fs::create_dir_all(&home).unwrap();
         // A config from before the field: no `offline_name` anywhere.
         fs::create_dir_all(&data).unwrap();
         fs::write(
@@ -903,14 +903,14 @@ mod offline_name_tests {
     }
 
     fn player_home_like(home: &Path) {
-        fs::create_dir_all(home).unwrap();
+        fs::create_dir_all(&home).unwrap();
     }
 
     #[test]
     fn who_plays_follows_the_instance_name_then_the_saved_choice() {
         let root = scratch("player");
         let (home, data) = (root.join("home"), root.join("data"));
-        fs::create_dir_all(home).unwrap();
+        fs::create_dir_all(&home).unwrap();
         let made = create_in(&home, &data, "Survival", None, None).unwrap();
         assert_eq!(offline_name_in(&data, &made.id), None);
         let owned = set_offline_name_in(&home, &data, "Survival", Some("Builder_1")).unwrap();
