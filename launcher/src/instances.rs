@@ -152,6 +152,10 @@ pub struct Meta {
     /// What runs around the game: a pre-launch command, a wrapper, variables (`launch`).
     #[serde(default, skip_serializing_if = "Launch::is_empty")]
     pub launch: Launch,
+    /// The offline name this instance plays as (and whose skin/cape it wears), instead of the
+    /// launcher's chosen player. None: the saved choice plays, as before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_name: Option<String>,
     /// Set for a Minecraft: Java Edition instance: it plays the real game, not Horizon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub java: Option<JavaGame>,
@@ -190,6 +194,13 @@ impl Instance {
     pub fn vars(&self, program: &std::ffi::OsStr) -> crate::launch::Vars {
         let java = self.java.as_ref().map(|_| program);
         crate::launch::instance_vars(&self.name, &self.id, &self.home, java)
+    }
+
+    /// Who plays in this instance, given the launcher's accounts: its own offline name when
+    /// it has a kept one, else the saved choice (`Accounts::player_for`). Reads the instance's
+    /// choice from `instances.json` ([`offline_name`]): play-time only, never per frame.
+    pub fn player(&self, accounts: &crate::account::Accounts) -> crate::account::Player {
+        accounts.player_for(offline_name(&self.id).as_deref())
     }
 }
 
@@ -556,10 +567,16 @@ fn create_in(
         return Err(format!("Could not make {}: {e}", dir.display()));
     }
     let mut store = Store::load(data);
+    // The offline name lives on the source instance's stored metadata, not on the
+    // Instance view passed here; read it before the entry below mutably borrows the store.
+    let source_offline = from
+        .and_then(|f| store.instances.get(&f.id))
+        .and_then(|m| m.offline_name.clone());
     let meta = store.instances.entry(slug.clone()).or_default();
     meta.name = (name != slug).then(|| name.to_string());
     meta.icon = from.and_then(|f| f.icon.clone());
     meta.group = from.and_then(|f| f.group.clone());
+    meta.offline_name = source_offline;
     meta.java = from.and_then(|f| f.java.clone()).or_else(|| {
         minecraft.map(|v| JavaGame {
             minecraft: v.to_string(),
@@ -624,6 +641,18 @@ fn edit_in(
         .take()
         .map(|g| g.trim().to_string())
         .filter(|g| !g.is_empty());
+    meta.offline_name = meta
+        .offline_name
+        .take()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+    if let Some(name) = &meta.offline_name {
+        if !crate::account::valid_offline_name(name) {
+            return Err(format!(
+                "{name}: an offline name is 3 to 16 letters, digits or _"
+            ));
+        }
+    }
     if let Some(name) = &meta.name {
         if name.is_empty() {
             return Err("An instance needs a name.".into());
@@ -641,6 +670,66 @@ fn edit_in(
     }
     store.save(data)?;
     find_in(&list_in(game_home, data), &instance.id)
+}
+
+/// Sets (or with None, clears) the offline name one instance plays as: validated as every
+/// offline name is (`account::valid_offline_name`), and kept among the launcher's offline
+/// names, so it can wear its skin and be picked again. Clearing hands the instance back to
+/// the saved choice of player.
+pub fn set_offline_name(query: &str, name: Option<&str>) -> Result<Instance, String> {
+    let cleaned = clean_offline_name(name)?;
+    if let Some(name) = &cleaned {
+        let mut accounts = crate::account::Accounts::load();
+        accounts.add_offline(name)?;
+        accounts.save()?;
+    }
+    edit_in(
+        &backend::game_home(),
+        &backend::data_dir(),
+        query,
+        |meta| meta.offline_name = cleaned.clone(),
+    )
+}
+
+#[cfg(test)]
+fn set_offline_name_in(
+    game_home: &Path,
+    data: &Path,
+    query: &str,
+    name: Option<&str>,
+) -> Result<Instance, String> {
+    let cleaned = clean_offline_name(name)?;
+    edit_in(game_home, data, query, |meta| meta.offline_name = cleaned)
+}
+
+/// The offline name instance `id` plays as, when it has a valid one of its own
+/// (`Meta::offline_name`); none plays as the saved choice. A name written by hand that is not
+/// a name is read as none here, and refused at the next edit.
+pub fn offline_name(id: &str) -> Option<String> {
+    offline_name_in(&backend::data_dir(), id)
+}
+
+fn offline_name_in(data: &Path, id: &str) -> Option<String> {
+    Store::load(data)
+        .instances
+        .get(id)
+        .and_then(|meta| meta.offline_name.clone())
+        .filter(|name| crate::account::valid_offline_name(name))
+}
+
+/// The offline name of the instance Play starts ([`selected`]).
+pub fn selected_offline_name() -> Option<String> {
+    offline_name(&selected().id)
+}
+
+fn clean_offline_name(name: Option<&str>) -> Result<Option<String>, String> {
+    match name.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(name) if crate::account::valid_offline_name(name) => Ok(Some(name.to_string())),
+        Some(name) => Err(format!(
+            "{name}: an offline name is 3 to 16 letters, digits or _"
+        )),
+    }
 }
 
 /// Adds a finished run of the game to the instance's play time (by id: a renamed instance keeps
@@ -679,7 +768,7 @@ pub fn play_time(played: Duration) -> String {
 pub fn apply(cmd: &mut Command, instance: &Instance) -> Result<(), String> {
     instance.horizon()?;
     match instance.kind {
-        Kind::Default => return Ok(()),
+        Kind::Default => {}
         Kind::Own => {
             fs::create_dir_all(&instance.home)
                 .map_err(|e| format!("{}: {e}", instance.home.display()))?;
@@ -688,7 +777,14 @@ pub fn apply(cmd: &mut Command, instance: &Instance) -> Result<(), String> {
         }
         Kind::Port | Kind::Pack => modpacks::apply_profile(cmd, &instance.work)?,
     }
-    follow_player(&backend::game_home(), &instance.home);
+    if instance.kind != Kind::Default {
+        follow_player(&backend::game_home(), &instance.home);
+    }
+    // Who plays in this instance: its offline name and look, over the saved choice the caller
+    // already put on the command (see `launch::apply_offline`).
+    let accounts = crate::account::Accounts::load();
+    let offline = offline_name(&instance.id);
+    crate::launch::apply_offline(cmd, &accounts, offline.as_deref());
     Ok(())
 }
 
@@ -741,6 +837,122 @@ fn new_player_name_in(game_home: &Path, data: &Path) -> Result<String, String> {
 #[path = "instances/switch.rs"]
 mod switch;
 pub use switch::{switch, unkept, Plays, Unkept};
+
+#[cfg(test)]
+mod offline_name_tests {
+    use super::*;
+    use crate::account::{Accounts, Player};
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "horizon-launcher-instance-offline-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn an_instance_name_is_kept_and_a_config_without_it_reads_as_none() {
+        let root = scratch("kept");
+        let (home, data) = (root.join("home"), root.join("data"));
+        fs::create_dir_all(home).unwrap();
+        // A config from before the field: no `offline_name` anywhere.
+        fs::create_dir_all(&data).unwrap();
+        fs::write(
+            data.join(FILE),
+            r#"{"instances":{"skyblock":{"name":"Skyblock"}}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(home.join(OWN).join("skyblock")).unwrap();
+        let sky = find_in(&list_in(&home, &data), "skyblock").unwrap();
+        assert_eq!(offline_name_in(&data, &sky.id), None);
+
+        let sky = set_offline_name_in(&home, &data, "skyblock", Some(" Builder_1 ")).unwrap();
+        assert_eq!(
+            offline_name_in(&data, &sky.id).as_deref(),
+            Some("Builder_1")
+        );
+        let text = fs::read_to_string(data.join(FILE)).unwrap();
+        assert!(text.contains("\"offline_name\": \"Builder_1\""), "{text}");
+
+        let sky = set_offline_name_in(&home, &data, "skyblock", None).unwrap();
+        assert_eq!(offline_name_in(&data, &sky.id), None);
+        let text = fs::read_to_string(data.join(FILE)).unwrap();
+        assert!(!text.contains("offline_name"), "{text}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_invalid_instance_name_is_refused_and_changes_nothing() {
+        let root = scratch("invalid");
+        let (home, data) = (root.join("home"), root.join("data"));
+        player_home_like(&home);
+        create_in(&home, &data, "Survival", None, None).unwrap();
+        for bad in ["ab", "has space", "waytoolongname17", "no-dash"] {
+            assert!(set_offline_name_in(&home, &data, "Survival", Some(bad)).is_err(), "{bad}");
+        }
+        assert!(edit_in(&home, &data, "Survival", |m| {
+            m.offline_name = Some("ab!".into())
+        })
+        .is_err());
+        let kept = find_in(&list_in(&home, &data), "Survival").unwrap();
+        assert_eq!(offline_name_in(&data, &kept.id), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn player_home_like(home: &Path) {
+        fs::create_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn who_plays_follows_the_instance_name_then_the_saved_choice() {
+        let root = scratch("player");
+        let (home, data) = (root.join("home"), root.join("data"));
+        fs::create_dir_all(home).unwrap();
+        let made = create_in(&home, &data, "Survival", None, None).unwrap();
+        assert_eq!(offline_name_in(&data, &made.id), None);
+        let owned = set_offline_name_in(&home, &data, "Survival", Some("Builder_1")).unwrap();
+        let owned_name = offline_name_in(&data, &owned.id);
+
+        let mut saved = Accounts {
+            accounts: vec![crate::account::Account {
+                uuid: "abc".into(),
+                name: "Alex".into(),
+                skin: None,
+                cape: None,
+            }],
+            selected: Some("abc".into()),
+            offline: vec!["Builder_1".into(), "Other".into()],
+            offline_selected: Some("Other".into()),
+            looks: Default::default(),
+        };
+        // The instance's name wins over the selected account and the saved offline choice.
+        // (`Instance::player` is this resolution with `offline_name(id)` looked up.)
+        assert_eq!(
+            saved.player_for(owned_name.as_deref()),
+            Player::Offline("Builder_1".into())
+        );
+        // Without its own name, the instance plays as saved: the account.
+        let plain = find_in(&list_in(&home, &data), DEFAULT).unwrap();
+        let plain_name = offline_name_in(&data, &plain.id);
+        assert_eq!(
+            saved.player_for(plain_name.as_deref()),
+            Player::Microsoft("abc".into())
+        );
+        saved.selected = None;
+        assert_eq!(
+            saved.player_for(plain_name.as_deref()),
+            Player::Offline("Other".into())
+        );
+        assert_eq!(
+            saved.player_for(owned_name.as_deref()),
+            Player::Offline("Builder_1".into())
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
 
 #[cfg(test)]
 #[path = "instances/tests.rs"]

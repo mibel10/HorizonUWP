@@ -1704,6 +1704,45 @@ impl Accounts {
         }
     }
 
+    /// Who plays in one instance: the instance's own offline name when it has a valid one that
+    /// is also kept here, else who plays now ([`Self::player`]). The kept spelling wins, so a
+    /// name typed in another case still plays (and wears its skin) as kept; a name nobody kept
+    /// (hand-written into `instances.json`, or forgotten since) does not override the choice.
+    /// Pure: no instance is looked up here, callers pass the instance's name.
+    pub fn player_for(&self, instance_offline: Option<&str>) -> Player {
+        let kept = instance_offline
+            .map(str::trim)
+            .filter(|name| valid_offline_name(name))
+            .and_then(|name| {
+                self.offline
+                    .iter()
+                    .find(|kept| kept.eq_ignore_ascii_case(name))
+            });
+        match kept {
+            Some(name) => Player::Offline(name.clone()),
+            None => self.player(),
+        }
+    }
+
+    /// [`Self::name_arg`] for one instance ([`Self::player_for`]).
+    pub fn name_arg_for(&self, instance_offline: Option<&str>) -> Option<String> {
+        match self.player_for(instance_offline) {
+            Player::Offline(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// [`Self::look_env`] for one instance ([`Self::player_for`]): the instance name's skin
+    /// and cape, or nothing when an account or the game's own name plays.
+    pub fn look_env_for(&self, instance_offline: Option<&str>) -> Vec<(&'static str, String)> {
+        match self.player_for(instance_offline) {
+            Player::Offline(name) => {
+                crate::skins::env(&crate::skins::dir(), &name, &self.look(&name))
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Plays as `who`: an account, an offline name (kept, only beside an account that owns the
     /// game), or the game's own name.
     pub fn play_as(&mut self, store: &dyn SecretStore, who: Player) -> Result<(), String> {
@@ -1743,7 +1782,7 @@ impl Accounts {
     }
 
     /// Keeps an offline name (once, in any case); returns it as kept.
-    fn add_offline(&mut self, name: &str) -> Result<String, String> {
+    pub(crate) fn add_offline(&mut self, name: &str) -> Result<String, String> {
         let name = name.trim();
         if !valid_offline_name(name) {
             return Err(format!(
@@ -1795,6 +1834,19 @@ impl Accounts {
 
     /// The game's `--name` for this run: the offline name, when one plays.
     pub fn name_arg(&self) -> Option<&str> {
+        // One launch being built in this process may play as an instance's offline name
+        // (`session_for_game`/`launch::apply_offline` set it): it wins over the choice saved
+        // here, which the window and CLI only reload. Outside a launch it is unset and the
+        // saved choice stands, as does it for a name this copy does not keep.
+        if let Some(Some(forced)) = launch_offline() {
+            if let Some(kept) = self
+                .offline
+                .iter()
+                .find(|kept| kept.eq_ignore_ascii_case(&forced))
+            {
+                return Some(kept);
+            }
+        }
         match self.selected() {
             Some(_) => None,
             None => self.offline_selected.as_deref(),
@@ -1819,6 +1871,31 @@ impl Accounts {
         }
         Ok(())
     }
+}
+
+// The offline name the one launch this thread is building plays as, when an instance owns
+// one: set by `session_for_game` (the selected instance) and by
+// `launch::apply_offline` (the exact instance), read by `Accounts::name_arg` so the CLI
+// --name/look that follow use it. `Some(None)` is a launch settled on the saved choice (or
+// an explicit account); unset is no launch being built. Thread-local: the window builds its
+// command on the UI thread after its session thread, and there `instances::apply` settles
+// the name last instead.
+thread_local! {
+    static LAUNCH_OFFLINE: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn set_launch_offline(name: Option<String>) {
+    LAUNCH_OFFLINE.with(|launch| *launch.borrow_mut() = Some(name));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_launch_offline() {
+    LAUNCH_OFFLINE.with(|launch| *launch.borrow_mut() = None);
+}
+
+fn launch_offline() -> Option<Option<String>> {
+    LAUNCH_OFFLINE.with(|launch| launch.borrow().clone())
 }
 
 /// No account in the launcher owns Minecraft: Java Edition: the game must not start.
@@ -2200,13 +2277,37 @@ pub fn session_for_game(
     offline_without_owner: bool,
 ) -> Result<GameSession, NoOwner> {
     let mut accounts = Accounts::load();
-    let pass = launch_for_game(
-        &Endpoints::live(),
-        client_id().as_deref(),
-        store(),
-        &mut accounts,
-        offline_without_owner,
-    )?;
+    // An instance with its own offline name plays offline in it, whatever is selected here:
+    // no session file may reach the game (it would overwrite its `--name`). This knows the
+    // selected instance, which is the one Play starts; a launch for another instance settles
+    // its name in `instances::apply`, but a session written here cannot be unpicked there.
+    let instance = crate::instances::selected_offline_name();
+    let pass = match accounts.player_for(instance.as_deref()) {
+        Player::Offline(name) => {
+            set_launch_offline(Some(name.clone()));
+            launch_as(
+                &Endpoints::live(),
+                client_id().as_deref(),
+                store(),
+                &mut accounts,
+                &Player::Offline(name.clone()),
+            )
+            .map_err(|e| {
+                eprintln!("Horizon: playing offline as {name}: {e}");
+                NoOwner
+            })?
+        }
+        _ => {
+            set_launch_offline(None);
+            launch_for_game(
+                &Endpoints::live(),
+                client_id().as_deref(),
+                store(),
+                &mut accounts,
+                offline_without_owner,
+            )?
+        }
+    };
     let env = split_sessions(
         game_home,
         &mut accounts,
@@ -2223,6 +2324,11 @@ pub fn session_for_game(
 /// (#4952). What the services renewed (tokens, names, skins) is still kept; which account
 /// `account select` picked is not touched.
 pub fn session_for_game_as(game_home: &Path, who: &Player) -> Result<GameSession, String> {
+    // An explicit player for this launch wins over an instance's offline name.
+    match who {
+        Player::Offline(name) => set_launch_offline(Some(name.clone())),
+        _ => set_launch_offline(None),
+    }
     let mut accounts = Accounts::load();
     let pass = launch_as(
         &Endpoints::live(),
@@ -2473,6 +2579,70 @@ fn java_player_with(
         token: secrets.minecraft_token,
         xuid: secrets.xuid.unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod offline_instance_tests {
+    use super::*;
+
+    fn accounts() -> Accounts {
+        Accounts {
+            accounts: vec![Account {
+                uuid: "abc".into(),
+                name: "Alex".into(),
+                skin: None,
+                cape: None,
+            }],
+            selected: Some("abc".into()),
+            offline: vec!["Builder_1".into(), "Other".into()],
+            offline_selected: Some("Other".into()),
+            looks: Default::default(),
+        }
+    }
+
+    #[test]
+    fn an_instance_name_wins_over_the_selected_account_and_choice() {
+        clear_launch_offline();
+        let a = accounts();
+        assert_eq!(
+            a.player_for(Some("Builder_1")),
+            Player::Offline("Builder_1".into())
+        );
+        // The kept spelling plays, whatever case the instance holds.
+        assert_eq!(
+            a.player_for(Some("builder_1")),
+            Player::Offline("Builder_1".into())
+        );
+        assert_eq!(a.name_arg_for(Some("Builder_1")).as_deref(), Some("Builder_1"));
+        clear_launch_offline();
+    }
+
+    #[test]
+    fn without_a_kept_instance_name_the_saved_choice_plays() {
+        clear_launch_offline();
+        let a = accounts();
+        // No name on the instance: the selected account, as before.
+        assert_eq!(a.player_for(None), Player::Microsoft("abc".into()));
+        assert_eq!(a.name_arg_for(None), None);
+        // An invalid or unkept name does not override it either.
+        assert_eq!(a.player_for(Some("ab!")), Player::Microsoft("abc".into()));
+        assert_eq!(
+            a.player_for(Some("Stranger")),
+            Player::Microsoft("abc".into())
+        );
+        let mut offline = accounts();
+        offline.selected = None;
+        assert_eq!(
+            offline.player_for(None),
+            Player::Offline("Other".into())
+        );
+        assert_eq!(
+            offline.player_for(Some("Builder_1")),
+            Player::Offline("Builder_1".into())
+        );
+        assert_eq!(offline.name_arg(), Some("Other"));
+        clear_launch_offline();
+    }
 }
 
 #[cfg(test)]

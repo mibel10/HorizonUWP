@@ -202,7 +202,84 @@ impl Launcher {
                          too. Online servers don't take offline names.",
                     )),
             )
+            .child(self.glass_instance_offline(cx))
             .children(self.skin_panel(cx).map(|p| p.mt(px(12.))))
+    }
+
+    /// The selected instance's own offline name: the names above as chips (a tick on the one
+    /// it plays as), plus the saved choice. Picking one keeps it for this instance only
+    /// (`instances::set_offline_name`); other instances keep the choice above.
+    fn glass_instance_offline(&mut self, cx: &mut Context<Self>) -> Div {
+        let Some(instance) = self.selected_instance().cloned() else {
+            return div();
+        };
+        if self.accounts.offline.is_empty() {
+            return div();
+        }
+        let id = instance.id.clone();
+        let mine = instances::offline_name(&instance.id);
+        let mut row = div().flex().flex_wrap().gap(px(8.)).mt(px(8.));
+        let clear_id = id.clone();
+        row = row.child(
+            self.name_chip("instance-offline-global", tr("Saved choice").into(), mine.is_none())
+                .when(mine.is_some(), |d| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        match instances::set_offline_name(&clear_id, None) {
+                            Ok(_) => this.reload_instances(),
+                            Err(e) => {
+                                this.sign_in_state = Some(SignInState::Done(Err(e)))
+                            }
+                        }
+                        cx.notify();
+                    }))
+                }),
+        );
+        for (i, offline) in self.accounts.offline.clone().into_iter().enumerate() {
+            let plays = mine
+                .as_ref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&offline));
+            let pick_id = id.clone();
+            let pick = offline.clone();
+            row = row.child(
+                self.name_chip(
+                    SharedString::from(format!("instance-offline-{i}")),
+                    offline,
+                    plays,
+                )
+                .when(!plays, |d| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        match instances::set_offline_name(&pick_id, Some(&pick)) {
+                            Ok(_) => this.reload_instances(),
+                            Err(e) => {
+                                this.sign_in_state = Some(SignInState::Done(Err(e)))
+                            }
+                        }
+                        cx.notify();
+                    }))
+                }),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                ui::text(13., FontWeight::MEDIUM, 0.6)
+                    .mt(px(20.))
+                    .child(trf(
+                        "Offline name for {instance}",
+                        &[("instance", &instance.name)],
+                    )),
+            )
+            .child(row)
+            .child(
+                ui::text(12., FontWeight::NORMAL, 0.5)
+                    .mt(px(8.))
+                    .line_height(px(18.))
+                    .child(tr(
+                        "Playing this instance uses its name and skin instead of the saved \
+                         choice above.",
+                    )),
+            )
     }
 
     /// An offline name's chip: its head and name, a tick on the one playing; white at 14 % for

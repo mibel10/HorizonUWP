@@ -330,6 +330,35 @@ pub fn instance_vars(name: &str, id: &str, dir: &std::path::Path, java: Option<&
 /// An instance's variables ([`instance_vars`]).
 pub type Vars = Vec<(&'static str, OsString)>;
 
+/// Plays `cmd`'s game as `instance_offline` resolves on `accounts`
+/// (`Accounts::player_for`): its `--name` and its skin/cape variables, nothing an account
+/// launch does not already pass. Appended last here, it wins over a `--name` the caller added
+/// for the saved choice (the game takes the last one); `accounts` also records it for the
+/// `--name`/look these callers add after this (`account::set_launch_offline`).
+///
+/// A `--session-file` already on the command settles it first: that session names the player
+/// in the game whatever `--name` says, so an explicit or selected account launch is left
+/// alone (and no offline skin is put on it).
+pub fn apply_offline(
+    cmd: &mut Command,
+    accounts: &crate::account::Accounts,
+    instance_offline: Option<&str>,
+) {
+    use crate::account::Player;
+    if cmd.get_args().any(|arg| arg == "--session-file") {
+        crate::account::set_launch_offline(None);
+        return;
+    }
+    match accounts.player_for(instance_offline) {
+        Player::Offline(name) => {
+            cmd.arg("--name").arg(&name);
+            cmd.envs(accounts.look_env_for(instance_offline));
+            crate::account::set_launch_offline(Some(name));
+        }
+        _ => crate::account::set_launch_offline(None),
+    }
+}
+
 /// The post-exit command, ready to run in `dir` with the instance's `vars` and variables; none
 /// when there is none. `/bin/sh -c`, or `cmd /D /S /C` on Windows.
 pub fn after_exit(
@@ -507,6 +536,64 @@ pub fn wrap(cmd: Command, launch: &Launch) -> Command {
     out.envs(switch_env(launch, &found));
     out.envs(&launch.env);
     out
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+    use crate::account::{Accounts, Player};
+
+    fn accounts() -> Accounts {
+        Accounts {
+            offline: vec!["Builder_1".into(), "Other".into()],
+            offline_selected: Some("Other".into()),
+            ..Accounts::default()
+        }
+    }
+
+    fn args(cmd: &Command) -> Vec<String> {
+        cmd.get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn an_instance_name_is_the_games_name_not_the_saved_one() {
+        crate::account::clear_launch_offline();
+        let a = accounts();
+        let mut cmd = Command::new("game");
+        cmd.arg("--name").arg("Other");
+        apply_offline(&mut cmd, &a, Some("Builder_1"));
+        // Ours is last, and the game takes the last `--name`.
+        assert_eq!(args(&cmd), ["--name", "Other", "--name", "Builder_1"]);
+        // And the saved-choice readers the callers use after this agree.
+        assert_eq!(a.name_arg(), Some("Builder_1"));
+        assert_eq!(a.player(), Player::Offline("Other".into()));
+        crate::account::clear_launch_offline();
+    }
+
+    #[test]
+    fn no_instance_name_leaves_the_command_as_it_was() {
+        crate::account::clear_launch_offline();
+        let a = accounts();
+        let mut cmd = Command::new("game");
+        apply_offline(&mut cmd, &a, None);
+        assert!(args(&cmd).is_empty());
+        assert_eq!(a.name_arg(), Some("Other"));
+        crate::account::clear_launch_offline();
+    }
+
+    #[test]
+    fn a_session_file_settles_the_player_before_the_instance() {
+        crate::account::clear_launch_offline();
+        let a = accounts();
+        let mut cmd = Command::new("game");
+        cmd.arg("--session-file").arg("session.json");
+        apply_offline(&mut cmd, &a, Some("Builder_1"));
+        assert_eq!(args(&cmd), ["--session-file", "session.json"]);
+        assert_eq!(a.name_arg(), Some("Other"));
+        crate::account::clear_launch_offline();
+    }
 }
 
 #[cfg(test)]
