@@ -36,6 +36,16 @@ void horizon_uwp_key_event(
     std::uint32_t virtual_key,
     bool pressed);
 
+// kind: 0 moved, 1 pressed, 2 released, 3 wheel (buttons then carry the
+// delta as int32 bits, 120 per notch). x/y are physical pixels; buttons is
+// the held-button mask (1 left, 2 right, 4 middle) for the other kinds.
+void horizon_uwp_pointer_event(
+    HorizonApp* app,
+    std::uint32_t kind,
+    float x,
+    float y,
+    std::uint32_t buttons);
+
 void horizon_uwp_gamepad_state(
     HorizonApp* app,
     bool connected,

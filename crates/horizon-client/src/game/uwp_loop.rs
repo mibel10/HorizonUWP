@@ -12,6 +12,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 use std::time::Instant;
+use winit::event::MouseButton;
 use winit::event_loop::ControlFlow;
 use winit::keyboard::KeyCode;
 
@@ -139,6 +140,13 @@ pub struct UwpHost {
     app: Option<App>,
     fallback_renderer: Option<Renderer>,
     pending_keys: Vec<(KeyCode, bool)>,
+    /// CoreWindow pointer events queued from the C++ host between frames:
+    /// (kind, x, y, buttons) in physical pixels; kind 3 is the wheel, whose
+    /// `buttons` carry the delta as int32 bits (120 per notch).
+    pending_pointer: Vec<(u32, f32, f32, u32)>,
+    /// The last pointer button mask applied (bits 1/2/4 = left/right/middle),
+    /// so moves and releases become press/release edges only once.
+    pointer_buttons: u32,
     uwp_pad: Option<horizon_client::gamepad::PadState>,
     ctl: UwpLoopCtl,
 }
@@ -223,6 +231,8 @@ impl UwpHost {
             app,
             fallback_renderer,
             pending_keys: Vec::new(),
+            pending_pointer: Vec::new(),
+            pointer_buttons: 0,
             uwp_pad: None,
             ctl: UwpLoopCtl::new(),
         })
@@ -351,6 +361,15 @@ impl UwpHost {
         }
     }
 
+    /// Forward a CoreWindow pointer event (USB mouse/touch on the console):
+    /// kind 0 moved, 1 pressed, 2 released, 3 wheel; `x`/`y` are physical
+    /// pixels and `buttons` the held-button mask (bits 1/2/4) or, for the
+    /// wheel, the delta as int32 bits. Applied in the Ready state, where the
+    /// desktop window's mouse path lives; ignored while loading.
+    pub fn pointer_event(&mut self, kind: u32, x: f32, y: f32, buttons: u32) {
+        self.pending_pointer.push((kind, x, y, buttons));
+    }
+
     /// Update the active Xbox/UWP gamepad state from `Windows.Gaming.Input.Gamepad`.
     pub fn gamepad_state(
         &mut self,
@@ -376,6 +395,9 @@ impl UwpHost {
     /// Advance one frame and render. Returns `false` when the host should exit.
     pub fn tick_and_render(&mut self) -> bool {
         let keys = self.take_pending_keys();
+        // Drained here: only the Ready state consumes pointer events (the
+        // loading screens have no mouse path), the rest drop them.
+        let pointer = std::mem::take(&mut self.pending_pointer);
         if let Some(app) = &mut self.app {
             match app {
                 App::Loading(loading) => {
@@ -432,6 +454,38 @@ impl UwpHost {
                             split.host.physical_keys.remove(&code);
                         }
                         let _ = split.host.mapped_key_event(code, pressed, false);
+                    }
+                    for (kind, x, y, buttons) in pointer {
+                        let scale = split
+                            .host
+                            .renderer
+                            .as_ref()
+                            .map(|r| HudBatch::new([r.config.width, r.config.height]).scale)
+                            .unwrap_or(1.0);
+                        split.host.cursor = (x / scale, y / scale);
+                        if kind == 3 {
+                            // Wheel: the pad's bumpers cover hotbar steps on
+                            // Xbox; a USB wheel still moves the cursor above.
+                            continue;
+                        }
+                        let changed = self.pointer_buttons ^ buttons;
+                        self.pointer_buttons = buttons;
+                        for (bit, button) in [
+                            (1u32, MouseButton::Left),
+                            (2, MouseButton::Right),
+                            (4, MouseButton::Middle),
+                        ] {
+                            if changed & bit == 0 {
+                                continue;
+                            }
+                            let pressed = buttons & bit != 0;
+                            if pressed {
+                                split.host.physical_buttons.insert(button);
+                            } else {
+                                split.host.physical_buttons.remove(&button);
+                            }
+                            let _ = split.host.play_mouse(button, pressed);
+                        }
                     }
                     split.host.pad.feed = self.uwp_pad;
                     if self.uwp_pad.is_some() {

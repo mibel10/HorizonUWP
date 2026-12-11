@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <windows.h>
@@ -22,6 +23,7 @@
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
+#include <winrt/Windows.UI.Input.h>
 
 using namespace winrt;
 using namespace Windows::ApplicationModel;
@@ -146,6 +148,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
     XAudio2Output m_audio;
     bool m_closed = false;
     bool m_visible = true;
+    float m_dpiScale = 1.0f;
 
     IFrameworkView CreateView() {
         return *this;
@@ -174,6 +177,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
         if (dpiScale <= 0.0f) {
             dpiScale = 1.0f;
         }
+        m_dpiScale = dpiScale;
 
         auto bounds = window.Bounds();
         std::uint32_t width = (std::max)(1u, static_cast<std::uint32_t>(bounds.Width * dpiScale));
@@ -203,6 +207,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
             if (scale <= 0.0f) {
                 scale = 1.0f;
             }
+            m_dpiScale = scale;
             auto size = args.Size();
             std::uint32_t w = (std::max)(1u, static_cast<std::uint32_t>(size.Width * scale));
             std::uint32_t h = (std::max)(1u, static_cast<std::uint32_t>(size.Height * scale));
@@ -219,6 +224,47 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
             if (m_app) {
                 horizon_uwp_key_event(m_app, static_cast<std::uint32_t>(args.VirtualKey()), false);
             }
+        });
+
+        // USB mouse/touch on the console, forwarded as physical pixels.
+        auto pointerButtons = [](winrt::Windows::UI::Input::PointerPoint const& point) {
+            auto props = point.Properties();
+            std::uint32_t bits = 0;
+            if (props.IsLeftButtonPressed()) bits |= 1u;
+            if (props.IsRightButtonPressed()) bits |= 2u;
+            if (props.IsMiddleButtonPressed()) bits |= 4u;
+            return bits;
+        };
+        auto pointerPos = [this](winrt::Windows::UI::Input::PointerPoint const& point) {
+            auto pos = point.Position();
+            return std::pair<float, float>{
+                static_cast<float>(pos.X * m_dpiScale),
+                static_cast<float>(pos.Y * m_dpiScale)};
+        };
+        window.PointerMoved([this, pointerButtons, pointerPos](CoreWindow const&, PointerEventArgs const& args) {
+            if (!m_app) return;
+            auto point = args.CurrentPoint();
+            auto [x, y] = pointerPos(point);
+            horizon_uwp_pointer_event(m_app, 0, x, y, pointerButtons(point));
+        });
+        window.PointerPressed([this, pointerButtons, pointerPos](CoreWindow const&, PointerEventArgs const& args) {
+            if (!m_app) return;
+            auto point = args.CurrentPoint();
+            auto [x, y] = pointerPos(point);
+            horizon_uwp_pointer_event(m_app, 1, x, y, pointerButtons(point));
+        });
+        window.PointerReleased([this, pointerButtons, pointerPos](CoreWindow const&, PointerEventArgs const& args) {
+            if (!m_app) return;
+            auto point = args.CurrentPoint();
+            auto [x, y] = pointerPos(point);
+            horizon_uwp_pointer_event(m_app, 2, x, y, pointerButtons(point));
+        });
+        window.PointerWheelChanged([this, pointerPos](CoreWindow const&, PointerEventArgs const& args) {
+            if (!m_app) return;
+            auto point = args.CurrentPoint();
+            auto [x, y] = pointerPos(point);
+            auto delta = static_cast<std::uint32_t>(point.Properties().MouseWheelDelta());
+            horizon_uwp_pointer_event(m_app, 3, x, y, delta);
         });
 
         window.VisibilityChanged([this](CoreWindow const&, VisibilityChangedEventArgs const& args) {

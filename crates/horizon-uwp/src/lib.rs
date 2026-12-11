@@ -216,6 +216,28 @@ pub unsafe extern "C" fn horizon_uwp_key_event(
     app.host.key_event(virtual_key, pressed);
 }
 
+/// Forward a CoreWindow pointer event (USB mouse/touch): kind 0 moved,
+/// 1 pressed, 2 released, 3 wheel (buttons then carry the delta as int32 bits,
+/// 120 per notch); `x`/`y` are physical pixels and `buttons` the held-button
+/// mask (bits 1/2/4 = left/right/middle) for the other kinds.
+///
+/// # Safety
+/// `app` must be a valid pointer returned by `horizon_uwp_init`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_uwp_pointer_event(
+    app: *mut HorizonApp,
+    kind: u32,
+    x: f32,
+    y: f32,
+    buttons: u32,
+) {
+    if app.is_null() {
+        return;
+    }
+    let app = unsafe { &mut *app };
+    app.host.pointer_event(kind, x, y, buttons);
+}
+
 /// Forward the active Xbox/UWP gamepad state from `Windows.Gaming.Input.Gamepad`.
 ///
 /// # Safety
