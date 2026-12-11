@@ -196,12 +196,14 @@ fn read(path: &Path, kind: Kind, on: &[String]) -> Option<Pack> {
             (
                 name.unwrap_or_else(|| file.clone()),
                 "Horizon shader pack".into(),
-                None,
+                entry(path, "pack.png"),
             )
         }
-        Kind::Shader if ext("zip") || path.join("shaders").is_dir() => {
-            (file.clone(), "shaders/ format".into(), None)
-        }
+        Kind::Shader if ext("zip") || path.join("shaders").is_dir() => (
+            file.clone(),
+            "shaders/ format".into(),
+            entry(path, "pack.png"),
+        ),
         Kind::Shader => return None,
     };
     Some(Pack {
@@ -369,6 +371,104 @@ pub fn find(home: &Path, kind: Kind, query: &str) -> Result<Pack, String> {
         .ok_or_else(|| format!("No pack {query} in {}", home.join(kind.folder()).display()))
 }
 
+/// A graphics preset the launcher offers on the Packs tab: maximum FPS, balanced, or maximum
+/// quality. The values mirror the game's own `apply_preset` (`horizon-client-render`'s
+/// `graphics.rs`): vanilla's options in `options.txt` (where `graphicsPreset` ends up
+/// `"custom"`, as the game leaves it after applying a preset) and Horizon's own keys in
+/// `horizon-graphics.txt`, `preset:` included. No new key is invented: every line written
+/// here is one the game already reads and writes, and [`set_line`] leaves the rest alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsPreset {
+    Performance,
+    Balanced,
+    MaximumQuality,
+}
+
+impl GraphicsPreset {
+    pub const ALL: [GraphicsPreset; 3] = [
+        GraphicsPreset::Performance,
+        GraphicsPreset::Balanced,
+        GraphicsPreset::MaximumQuality,
+    ];
+
+    /// The `preset:` value in `horizon-graphics.txt`.
+    pub fn name(self) -> &'static str {
+        match self {
+            GraphicsPreset::Performance => "performance",
+            GraphicsPreset::Balanced => "balanced",
+            GraphicsPreset::MaximumQuality => "ultra",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// The `options.txt` lines of this preset, in the file's own stored form (named
+    /// values quoted, as `renderClouds:"fast"` is written).
+    pub fn options(self) -> Vec<(&'static str, String)> {
+        let (rd, sim, clouds, particles, shadows, blend, mipmaps, entity, leaves, weather) =
+            match self {
+                GraphicsPreset::Performance => (8, 6, "\"false\"", 2, false, 0, 0, "0.5", false, 3),
+                GraphicsPreset::Balanced => (12, 8, "\"fast\"", 1, true, 1, 2, "0.75", true, 5),
+                GraphicsPreset::MaximumQuality => {
+                    (24, 12, "\"true\"", 0, true, 3, 4, "1.5", true, 10)
+                }
+            };
+        vec![
+            ("renderDistance", rd.to_string()),
+            ("simulationDistance", sim.to_string()),
+            ("renderClouds", clouds.into()),
+            ("particles", particles.to_string()),
+            ("entityShadows", shadows.to_string()),
+            ("biomeBlendRadius", blend.to_string()),
+            ("mipmapLevels", mipmaps.to_string()),
+            ("entityDistanceScaling", entity.into()),
+            ("cutoutLeaves", leaves.to_string()),
+            ("weatherRadius", weather.to_string()),
+            ("graphicsPreset", "\"custom\"".into()),
+        ]
+    }
+
+    /// The `horizon-graphics.txt` lines of this preset: the preset itself, then the keys
+    /// the game sets with it. `pickedShaderPack` is not one of them; the chosen shader
+    /// pack stays as it was.
+    pub fn graphics(self) -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("preset", self.name()),
+            ("caveCulling", "true"),
+            ("animatedTextures", "true"),
+            ("chunkUpdates", "0"),
+            ("uploadBudgetKiB", "0"),
+            ("sky", "true"),
+            ("fog", "true"),
+            ("weather", "true"),
+        ]
+    }
+
+    /// Writes this preset's lines into a game folder's `options.txt` and
+    /// `horizon-graphics.txt`, creating either file if the instance has none yet and
+    /// leaving every other line as it was.
+    pub fn apply(self, home: &Path) -> Result<(), String> {
+        let options = home.join(OPTIONS);
+        for (key, value) in self.options() {
+            set_line(&options, key, &value)?;
+        }
+        let graphics = home.join(GRAPHICS);
+        for (key, value) in self.graphics() {
+            set_line(&graphics, key, value)?;
+        }
+        Ok(())
+    }
+}
+
+/// The preset `home`'s `horizon-graphics.txt` names, if it is one of [`GraphicsPreset::ALL`]
+/// (`custom` or a missing file: none).
+pub fn current_preset(home: &Path) -> Option<GraphicsPreset> {
+    let text = fs::read_to_string(home.join(GRAPHICS)).ok()?;
+    GraphicsPreset::from_name(&line_value(&text, "preset")?)
+}
+
 /// What a dropped or picked file is: a resource pack (a zip with `pack.mcmeta`), a Horizon
 /// shader pack (`.hshader`), or a shader pack in the `shaders/` format (a zip with `shaders/`).
 pub fn kind_of(file: &Path) -> Result<Kind, String> {
@@ -448,3 +548,154 @@ pub fn remove(home: &Path, pack: &Pack) -> Result<(), String> {
 #[cfg(test)]
 #[path = "packs/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "horizon-launcher-packs-preset-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn value<'a>(pairs: &'a [(&'static str, String)], key: &str) -> &'a str {
+        pairs
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.as_str())
+            .unwrap()
+    }
+
+    #[test]
+    fn each_preset_carries_the_games_own_values() {
+        let perf = GraphicsPreset::Performance.options();
+        assert_eq!(GraphicsPreset::Performance.name(), "performance");
+        assert_eq!(value(&perf, "renderDistance"), "8");
+        assert_eq!(value(&perf, "simulationDistance"), "6");
+        assert_eq!(value(&perf, "renderClouds"), "\"false\"");
+        assert_eq!(value(&perf, "particles"), "2");
+        assert_eq!(value(&perf, "entityShadows"), "false");
+        assert_eq!(value(&perf, "biomeBlendRadius"), "0");
+        assert_eq!(value(&perf, "mipmapLevels"), "0");
+        assert_eq!(value(&perf, "entityDistanceScaling"), "0.5");
+        assert_eq!(value(&perf, "cutoutLeaves"), "false");
+        assert_eq!(value(&perf, "weatherRadius"), "3");
+        assert_eq!(value(&perf, "graphicsPreset"), "\"custom\"");
+
+        let balanced = GraphicsPreset::Balanced.options();
+        assert_eq!(GraphicsPreset::Balanced.name(), "balanced");
+        assert_eq!(value(&balanced, "renderDistance"), "12");
+        assert_eq!(value(&balanced, "simulationDistance"), "8");
+        assert_eq!(value(&balanced, "renderClouds"), "\"fast\"");
+        assert_eq!(value(&balanced, "particles"), "1");
+        assert_eq!(value(&balanced, "entityDistanceScaling"), "0.75");
+        assert_eq!(value(&balanced, "mipmapLevels"), "2");
+        assert_eq!(value(&balanced, "weatherRadius"), "5");
+
+        let max = GraphicsPreset::MaximumQuality.options();
+        assert_eq!(GraphicsPreset::MaximumQuality.name(), "ultra");
+        assert_eq!(value(&max, "renderDistance"), "24");
+        assert_eq!(value(&max, "simulationDistance"), "12");
+        assert_eq!(value(&max, "renderClouds"), "\"true\"");
+        assert_eq!(value(&max, "particles"), "0");
+        assert_eq!(value(&max, "entityShadows"), "true");
+        assert_eq!(value(&max, "biomeBlendRadius"), "3");
+        assert_eq!(value(&max, "mipmapLevels"), "4");
+        assert_eq!(value(&max, "entityDistanceScaling"), "1.5");
+        assert_eq!(value(&max, "weatherRadius"), "10");
+
+        for preset in GraphicsPreset::ALL {
+            let graphics = preset.graphics();
+            assert_eq!(graphics[0], ("preset", preset.name()));
+            assert!(graphics.contains(&("caveCulling", "true")));
+            assert!(!graphics.iter().any(|(k, _)| *k == "pickedShaderPack"));
+        }
+    }
+
+    #[test]
+    fn applying_a_preset_writes_both_files_and_keeps_the_other_lines() {
+        let home = scratch("apply");
+        fs::write(
+            home.join("options.txt"),
+            "version:4786\nresourcePacks:[\"vanilla\"]\nlang:fr_ch\nrenderDistance:16\n",
+        )
+        .unwrap();
+        fs::write(
+            home.join("horizon-graphics.txt"),
+            "preset:custom\npickedShaderPack:Classic.zip\nfxaa:true\n",
+        )
+        .unwrap();
+        assert_eq!(current_preset(&home), None);
+
+        GraphicsPreset::Performance.apply(&home).unwrap();
+        let options = fs::read_to_string(home.join("options.txt")).unwrap();
+        assert!(options.contains("resourcePacks:[\"vanilla\"]\n"));
+        assert!(options.contains("lang:fr_ch\n"));
+        assert!(options.contains("renderDistance:8\n"));
+        assert!(!options.contains("renderDistance:16"));
+        assert!(options.contains("renderClouds:\"false\"\n"));
+        assert!(options.contains("graphicsPreset:\"custom\"\n"));
+        let graphics = fs::read_to_string(home.join("horizon-graphics.txt")).unwrap();
+        assert!(graphics.contains("preset:performance\n"));
+        assert!(graphics.contains("pickedShaderPack:Classic.zip\n"));
+        assert!(graphics.contains("fxaa:true\n"));
+        assert_eq!(current_preset(&home), Some(GraphicsPreset::Performance));
+
+        GraphicsPreset::Balanced.apply(&home).unwrap();
+        assert_eq!(current_preset(&home), Some(GraphicsPreset::Balanced));
+        let options = fs::read_to_string(home.join("options.txt")).unwrap();
+        assert!(options.contains("renderDistance:12\n"));
+        assert!(options.contains("renderClouds:\"fast\"\n"));
+
+        // A fresh instance has neither file yet.
+        let fresh = scratch("fresh");
+        assert_eq!(current_preset(&fresh), None);
+        GraphicsPreset::MaximumQuality.apply(&fresh).unwrap();
+        assert_eq!(current_preset(&fresh), Some(GraphicsPreset::MaximumQuality));
+        assert!(fs::read_to_string(fresh.join("options.txt"))
+            .unwrap()
+            .contains("renderDistance:24\n"));
+        fs::remove_dir_all(&home).unwrap();
+        fs::remove_dir_all(&fresh).unwrap();
+    }
+
+    #[test]
+    fn an_icon_comes_from_pack_png_in_a_folder_or_zip_shader_pack() {
+        let home = scratch("icon");
+        let sp = home.join("shaderpacks/Classic.zip");
+        fs::create_dir_all(sp.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(fs::File::create(&sp).unwrap());
+        zip.start_file(
+            "shaders/final.fsh",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"").unwrap();
+        zip.start_file("pack.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"shader-png").unwrap();
+        zip.finish().unwrap();
+        let listed = list(&home, Kind::Shader);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].icon.as_deref(), Some(&b"shader-png"[..]));
+
+        // A folder pack without pack.png has no icon.
+        let rp = home.join("resourcepacks/Folder Pack");
+        fs::create_dir_all(&rp).unwrap();
+        fs::write(
+            rp.join("pack.mcmeta"),
+            br#"{"pack":{"description":"Mine"}}"#,
+        )
+        .unwrap();
+        let listed = list(&home, Kind::Resource);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].icon, None);
+        fs::remove_dir_all(&home).unwrap();
+    }
+}

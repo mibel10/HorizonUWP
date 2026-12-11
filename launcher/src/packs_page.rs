@@ -3,7 +3,7 @@
 //! Add (a file picker) or a .zip or .hshader dropped anywhere on the section.
 use super::*;
 use gpui::{ExternalPaths, Image, ImageFormat};
-use horizon_launcher::packs::{self, Kind as PackKind, Pack};
+use horizon_launcher::packs::{self, GraphicsPreset, Kind as PackKind, Pack};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,7 +11,11 @@ use std::sync::Arc;
 pub(super) struct Packs {
     home: Option<PathBuf>,
     pub(super) resource: Vec<(Pack, Option<Arc<Image>>)>,
-    pub(super) shader: Vec<Pack>,
+    pub(super) shader: Vec<(Pack, Option<Arc<Image>>)>,
+    /// The pack whose large preview is shown, when one has been picked by clicking its picture.
+    pub(super) preview: Option<(PackKind, String)>,
+    /// The graphics preset the instance's files name, if one of the launcher's own.
+    pub(super) preset: Option<GraphicsPreset>,
     fresh: bool,
     /// The pack waiting for its removal to be confirmed: its kind and file.
     pub(super) confirm_remove: Option<(PackKind, String)>,
@@ -37,17 +41,22 @@ impl Launcher {
             return;
         }
         // A few small reads per pack (pack.mcmeta, pack.png): fine while drawing.
+        fn with_icon(p: Pack) -> (Pack, Option<Arc<Image>>) {
+            let icon = p
+                .icon
+                .clone()
+                .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+            (p, icon)
+        }
         self.game_packs.resource = packs::list(&home, PackKind::Resource)
             .into_iter()
-            .map(|p| {
-                let icon = p
-                    .icon
-                    .clone()
-                    .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-                (p, icon)
-            })
+            .map(with_icon)
             .collect();
-        self.game_packs.shader = packs::list(&home, PackKind::Shader);
+        self.game_packs.shader = packs::list(&home, PackKind::Shader)
+            .into_iter()
+            .map(with_icon)
+            .collect();
+        self.game_packs.preset = packs::current_preset(&home);
         self.game_packs.fresh = true;
     }
 
@@ -61,6 +70,116 @@ impl Launcher {
         self.game_packs.note = Some(act(&home));
         self.game_packs.confirm_remove = None;
         self.game_packs.stale();
+    }
+
+    /// Writes `preset`'s lines into the selected instance's options files.
+    pub(super) fn apply_preset(&mut self, preset: GraphicsPreset, label: String) {
+        self.pack_action(move |home| {
+            preset
+                .apply(home)
+                .map(|()| trf("{preset} graphics applied.", &[("preset", &label)]))
+        });
+    }
+
+    /// The graphics preset buttons (maximum FPS, balanced, maximum quality): the current
+    /// one primary, the others secondary; all off while the game runs, as the pack toggles.
+    pub(super) fn packs_preset_bar(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let running = self.client.is_some();
+        let current = self.game_packs.preset;
+        let mut row = div().flex().items_center().flex_wrap().gap(px(8.));
+        for (preset, label) in [
+            (GraphicsPreset::Performance, "Maximum FPS"),
+            (GraphicsPreset::Balanced, "Balanced"),
+            (GraphicsPreset::MaximumQuality, "Maximum quality"),
+        ] {
+            let kind = if current == Some(preset) {
+                Kind::Primary
+            } else {
+                Kind::Secondary
+            };
+            let button = button(format!("packs-preset-{}", preset.name()), label, kind, &t);
+            let button = if running {
+                disabled(button)
+            } else {
+                button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.apply_preset(preset, tr(label).to_string());
+                    cx.notify();
+                }))
+            };
+            row = row.child(button);
+        }
+        plate(&t)
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(8.))
+            .child(caps(tr("Graphics preset")).text_color(t.muted))
+            .child(row)
+    }
+
+    /// The large preview of the pack picked by clicking its picture: its `pack.png` at
+    /// 88 px (or the row's fallback glyph), its title and what the row says under it.
+    pub(super) fn packs_preview(&self) -> Option<Div> {
+        let t = self.theme;
+        let key = self.game_packs.preview.as_ref()?;
+        let (pack, icon) = self
+            .game_packs
+            .resource
+            .iter()
+            .chain(self.game_packs.shader.iter())
+            .find(|(p, _)| p.kind == key.0 && p.file == key.1)?;
+        let picture = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(96.))
+            .border_2()
+            .border_color(t.outline)
+            .bg(t.well);
+        let picture = match icon {
+            Some(image) => picture.child(gpui::img(image.clone()).size(px(88.))),
+            None => picture.child(blocks::icon(
+                if pack.kind == PackKind::Shader {
+                    "zap"
+                } else {
+                    "package"
+                },
+                36.,
+                t.muted,
+            )),
+        };
+        let facts = match pack.description.is_empty() {
+            true => pack.file.clone(),
+            false if pack.title == pack.file => pack.description.clone(),
+            false => format!("{} · {}", pack.description, pack.file),
+        };
+        Some(
+            plate(&t)
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .px(px(14.))
+                .py(px(8.))
+                .child(picture)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .flex_1()
+                        .min_w_0()
+                        .child(caps(tr("Pack preview")).text_color(t.muted))
+                        .child(
+                            blocks::pixel(14., FontWeight::MEDIUM)
+                                .text_color(t.ink)
+                                .child(pack.title.clone()),
+                        )
+                        .child(text(theme::CAPTION).text_color(t.muted).child(facts)),
+                ),
+        )
     }
 
     /// Copies dropped or picked files into the instance's pack folders.
@@ -156,6 +275,10 @@ impl Launcher {
                 &t,
             ));
         }
+        section = section.child(self.packs_preset_bar(cx));
+        if let Some(preview) = self.packs_preview() {
+            section = section.child(preview);
+        }
         let resource = self.game_packs.resource.clone();
         // Each group's title and its empty line share a plate, like the rows below them.
         let mut head = plate(&t)
@@ -192,8 +315,8 @@ impl Launcher {
             );
         }
         section = section.child(head);
-        for (i, pack) in shader.into_iter().enumerate() {
-            section = section.child(self.pack_row(i, pack, None, cx));
+        for (i, (pack, icon)) in shader.into_iter().enumerate() {
+            section = section.child(self.pack_row(i, pack, icon, cx));
         }
         Some((actions, section))
     }
@@ -209,7 +332,11 @@ impl Launcher {
         let id = |what: &str| {
             SharedString::from(format!("pack-{what}-{:?}-{i}", pack.kind).to_lowercase())
         };
+        let key = (pack.kind, pack.file.clone());
+        let chosen = self.game_packs.preview.as_ref() == Some(&key);
+        let pick = key.clone();
         let picture = div()
+            .id(id("picture"))
             .flex()
             .flex_none()
             .items_center()
@@ -217,7 +344,8 @@ impl Launcher {
             .size(px(40.))
             .border_2()
             .border_color(t.outline)
-            .bg(t.well);
+            .bg(t.well)
+            .cursor_pointer();
         let picture = match icon {
             Some(image) => picture.child(gpui::img(image).size(px(36.))),
             None => picture.child(blocks::icon(
@@ -230,9 +358,17 @@ impl Launcher {
                 t.muted,
             )),
         };
+        let picture = picture
+            .when(chosen, |d| d.border_color(t.accent))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.game_packs.preview = match &this.game_packs.preview {
+                    Some(k) if *k == pick => None,
+                    _ => Some(pick.clone()),
+                };
+                cx.notify();
+            }));
         let running = self.client.is_some();
         let mut actions = div().flex().items_center().gap(px(6.));
-        let key = (pack.kind, pack.file.clone());
         if self.game_packs.confirm_remove.as_ref() == Some(&key) {
             let gone = pack.clone();
             actions = actions

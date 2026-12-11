@@ -6,7 +6,7 @@ use super::*;
 use crate::glass_ui::{self as ui, white};
 use glass_home_lists::{danger_button, danger_line, picture};
 use gpui::ExternalPaths;
-use horizon_launcher::packs::{self, Kind as PackKind, Pack};
+use horizon_launcher::packs::{self, GraphicsPreset, Kind as PackKind, Pack};
 use horizon_theme::glass::{fill, ink, radius};
 
 impl Launcher {
@@ -32,6 +32,8 @@ impl Launcher {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        // Built before the `add` closure below borrows `cx` immutably.
+        let preset_bar = self.glass_preset_bar(cx);
         let add = || {
             cx.listener(
                 |this: &mut Self, _: &ClickEvent, _, cx: &mut Context<Self>| {
@@ -42,7 +44,7 @@ impl Launcher {
         };
         if count == 0 {
             return Some(
-                body.child(
+                body.child(preset_bar).child(
                     ui::empty()
                         .flex()
                         .gap(px(4.))
@@ -90,15 +92,140 @@ impl Launcher {
                 "The game is running: change packs in its own menus, or here once it is closed.",
             )));
         }
+        body = body.child(self.glass_preset_bar(cx));
+        // The large preview of the pack under the pointer, else the one picked by clicking
+        // its picture: its `pack.png` at 96 px (or the row's fallback tile).
+        let hovered = self.list_hover.clone();
+        let picked = self.game_packs.preview.clone();
+        let pack_key = |pack: &Pack| {
+            let kind = match pack.kind {
+                PackKind::Resource => "resource",
+                PackKind::Shader => "shader",
+            };
+            SharedString::from(format!("pack-{kind}-{}", pack.file))
+        };
+        let preview = resource
+            .iter()
+            .find(|(p, _)| hovered.as_ref() == Some(&pack_key(p)))
+            .map(|(p, icon)| (p.clone(), icon.clone().map(gpui::ImageSource::from)))
+            .or_else(|| {
+                shader
+                    .iter()
+                    .find(|(p, _)| hovered.as_ref() == Some(&pack_key(p)))
+                    .map(|(p, icon)| (p.clone(), icon.clone().map(gpui::ImageSource::from)))
+            })
+            .or_else(|| {
+                resource
+                    .iter()
+                    .find(|(p, _)| picked.as_ref() == Some(&(p.kind, p.file.clone())))
+                    .map(|(p, icon)| (p.clone(), icon.clone().map(gpui::ImageSource::from)))
+            })
+            .or_else(|| {
+                shader
+                    .iter()
+                    .find(|(p, _)| picked.as_ref() == Some(&(p.kind, p.file.clone())))
+                    .map(|(p, icon)| (p.clone(), icon.clone().map(gpui::ImageSource::from)))
+            });
+        if let Some((pack, icon)) = preview {
+            let big: AnyElement = match icon {
+                Some(image) => gpui::img(image)
+                    .size(px(96.))
+                    .rounded(px(radius::ROW))
+                    .into_any_element(),
+                None => div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(96.))
+                    .rounded(px(radius::ROW))
+                    .bg(white(fill::BUTTON))
+                    .child(ui::icon("package-01", 32., white(ink::QUIET)))
+                    .into_any_element(),
+            };
+            let facts = match pack.description.is_empty() {
+                true => pack.file.clone(),
+                false if pack.title == pack.file => pack.description.clone(),
+                false => format!("{} · {}", pack.description, pack.file),
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .child(big)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                ui::text(13., FontWeight::MEDIUM, ink::QUIET)
+                                    .child(tr("Pack preview")),
+                            )
+                            .child(
+                                ui::text(14., FontWeight::MEDIUM, ink::FULL)
+                                    .child(pack.title.clone()),
+                            )
+                            .child(ui::text(13., FontWeight::NORMAL, ink::QUIET).child(facts)),
+                    ),
+            );
+        }
         for (pack, icon) in resource {
             let row = self.glass_pack_row(pack, icon.map(gpui::ImageSource::from), cx);
             body = body.child(row);
         }
-        for pack in shader {
-            let row = self.glass_pack_row(pack, None, cx);
+        for (pack, icon) in shader {
+            let row = self.glass_pack_row(pack, icon.map(gpui::ImageSource::from), cx);
             body = body.child(row);
         }
         Some(body)
+    }
+
+    /// The graphics preset buttons (maximum FPS, balanced, maximum quality): the current
+    /// one primary, the others secondary; all off while the game runs, as the pack toggles.
+    pub(super) fn glass_preset_bar(&mut self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let running = self.client.is_some();
+        let current = self.game_packs.preset;
+        let mut row = div().flex().flex_wrap().items_center().gap(px(8.));
+        for (preset, label) in [
+            (GraphicsPreset::Performance, "Maximum FPS"),
+            (GraphicsPreset::Balanced, "Balanced"),
+            (GraphicsPreset::MaximumQuality, "Maximum quality"),
+        ] {
+            let kind = if current == Some(preset) {
+                Kind::Primary
+            } else {
+                Kind::Secondary
+            };
+            let button = button(
+                SharedString::from(format!("packs-preset-{}", preset.name())),
+                label,
+                kind,
+                &t,
+            );
+            let button = if running {
+                button.opacity(0.4).cursor_default()
+            } else {
+                button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.apply_preset(preset, tr(label).to_string());
+                    cx.notify();
+                }))
+            };
+            row = row.child(button);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(12.))
+            .pb(px(12.))
+            .child(ui::text(13., FontWeight::MEDIUM, ink::QUIET).child(tr("Graphics preset")))
+            .child(row)
     }
 
     fn glass_pack_row(
@@ -128,6 +255,7 @@ impl Launcher {
         if !pack.description.is_empty() {
             note.push(pack.description.clone());
         }
+        let confirm_remove = confirm.clone();
         let remove = (!running && (hovered || confirming)).then(|| {
             if confirming {
                 let gone = pack.clone();
@@ -154,7 +282,7 @@ impl Launcher {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.game_packs.confirm_remove = Some(confirm.clone());
+                    this.game_packs.confirm_remove = Some(confirm_remove.clone());
                     cx.notify();
                 }))
             }
@@ -181,8 +309,20 @@ impl Launcher {
                 cx.notify();
             }))
         };
+        let pick = confirm.clone();
+        let picture = div()
+            .id(SharedString::from(format!("{key}-picture")))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.game_packs.preview = match &this.game_packs.preview {
+                    Some(k) if *k == pick => None,
+                    _ => Some(pick.clone()),
+                };
+                cx.notify();
+            }))
+            .child(picture(icon, "package-01"));
         ui::list_row(key, hovered || confirming, hover, &t)
-            .child(picture(icon, "package-01"))
+            .child(picture)
             .child(ui::list_text(pack.title.clone(), note.join(" · ")))
             .children(remove.map(|r| div().relative().child(r)))
             .child(toggle.relative())
