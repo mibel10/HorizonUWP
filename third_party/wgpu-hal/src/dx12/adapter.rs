@@ -1317,7 +1317,8 @@ impl crate::Adapter for super::Adapter {
                         None
                     }
                 }
-                SurfaceTarget::Visual(_)
+                SurfaceTarget::CoreWindow(_)
+                | SurfaceTarget::Visual(_)
                 | SurfaceTarget::SurfaceHandle(_)
                 | SurfaceTarget::SwapChainPanel(_) => None,
             }
@@ -1372,7 +1373,9 @@ impl crate::Adapter for super::Adapter {
                 | wgt::TextureUses::COPY_DST,
             present_modes,
             composite_alpha_modes: match surface.target {
-                SurfaceTarget::WndHandle(_) => vec![wgt::CompositeAlphaMode::Opaque],
+                SurfaceTarget::CoreWindow(_) | SurfaceTarget::WndHandle(_) => {
+                    vec![wgt::CompositeAlphaMode::Opaque]
+                }
                 SurfaceTarget::Visual(_)
                 | SurfaceTarget::VisualFromWndHandle { .. }
                 | SurfaceTarget::SurfaceHandle(_)

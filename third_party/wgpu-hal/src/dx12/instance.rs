@@ -136,33 +136,28 @@ impl crate::Instance for super::Instance {
             display_handle,
             raw_window_handle::RawDisplayHandle::Windows(_)
         ));
-        // A UWP `CoreWindow` arrives as a WinRT handle; DXGI swapchains are
-        // still created from its HWND (via ICoreWindowInterop), as in the
-        // classic DirectX UWP template.
+        // UWP presents to the CoreWindow itself. Keep a COM reference for
+        // swapchain recreation and skip HWND-only HDR and tearing probes.
+        if let raw_window_handle::RawWindowHandle::WinRt(handle) = window_handle {
+            let raw = handle.core_window.as_ptr();
+            // SAFETY: create_surface requires a live CoreWindow interface.
+            let window = unsafe { windows::core::IUnknown::from_raw_borrowed(&raw) }
+                .ok_or_else(|| crate::InstanceError::new(String::from("Null CoreWindow")))?;
+            return Ok(super::Surface {
+                factory: self.factory.clone(),
+                factory_media: self.factory_media.clone(),
+                target: SurfaceTarget::CoreWindow(window.clone()),
+                supports_allow_tearing: false,
+                swap_chain: RwLock::new(None),
+                options: self.options.clone(),
+                hdr_source: None,
+            });
+        }
+
         let window_hwnd = match window_handle {
             raw_window_handle::RawWindowHandle::Win32(handle) => {
                 // https://github.com/rust-windowing/raw-window-handle/issues/171
                 Foundation::HWND(handle.hwnd.get() as *mut _)
-            }
-            raw_window_handle::RawWindowHandle::WinRt(handle) => {
-                let raw = handle.core_window.as_ptr();
-                let Some(unknown) =
-                    (unsafe { windows::core::IUnknown::from_raw_borrowed(&raw) })
-                else {
-                    return Err(crate::InstanceError::new(
-                        String::from("WinRT window handle is null"),
-                    ));
-                };
-                let interop = unknown
-                    .cast::<windows::Win32::System::WinRT::ICoreWindowInterop>()
-                    .map_err(|error| {
-                        crate::InstanceError::new(format!(
-                            "WinRT window is not a CoreWindow: {error}"
-                        ))
-                    })?;
-                unsafe { interop.WindowHandle() }.map_err(|error| {
-                    crate::InstanceError::new(format!("CoreWindow has no HWND: {error}"))
-                })?
             }
             _ => {
                 return Err(crate::InstanceError::new(format!(

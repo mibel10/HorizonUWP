@@ -8,7 +8,7 @@
   <Identity
     Name="HorizonUWP"
     Publisher="CN=HorizonDev"
-    Version="0.1.0.0"
+    Version="0.1.1.0"
     ProcessorArchitecture="x64" />
 
   <mp:PhoneIdentity PhoneProductId="9b4f8c2a-5d3e-4c1b-9a0e-112233445566" PhonePublisherId="00000000-0000-0000-0000-000000000000" />

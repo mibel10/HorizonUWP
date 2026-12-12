@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -14,6 +16,7 @@
 #include <windows.h>
 #include <xaudio2.h>
 
+#include <winrt/Windows.ApplicationModel.Activation.h>
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -47,6 +50,21 @@ std::string ToUtf8(winrt::hstring const& wide) {
     WideCharToMultiByte(
         CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), out.data(), len, nullptr, nullptr);
     return out;
+}
+
+// Close after each checkpoint so an abrupt process exit preserves the last stage.
+void StartupLog(char const* stage, bool reset = false, HRESULT error = S_OK) noexcept {
+    try {
+        std::filesystem::path path{ApplicationData::Current().LocalFolder().Path().c_str()};
+        std::ofstream out(path / L"startup.log", reset ? std::ios::trunc : std::ios::app);
+        out << GetTickCount64() << " ms " << stage;
+        if (FAILED(error)) {
+            out << " HRESULT=0x" << std::hex << static_cast<unsigned long>(error);
+        }
+        out << '\n';
+    } catch (...) {
+        // Diagnostics must never prevent activation or mask the original error.
+    }
 }
 
 class XAudio2Output final : public IXAudio2VoiceCallback {
@@ -85,8 +103,12 @@ public:
     }
 
     void Stop() {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_running.store(false, std::memory_order_release);
+        {
+            // Drain an active SubmitBuffer, then let callbacks return while
+            // DestroyVoice waits for them. Never hold their lock across teardown.
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_running.store(false, std::memory_order_release);
+        }
         if (m_source) {
             m_source->Stop(0);
             m_source->FlushSourceBuffers();
@@ -147,6 +169,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
     HorizonApp* m_app = nullptr;
     XAudio2Output m_audio;
     bool m_closed = false;
+    bool m_activated = false;
     bool m_visible = true;
     float m_dpiScale = 1.0f;
 
@@ -154,7 +177,14 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
         return *this;
     }
 
-    void Initialize(CoreApplicationView const&) {
+    void Initialize(CoreApplicationView const& view) {
+        StartupLog("Initialize", true);
+        view.Activated([this](CoreApplicationView const&,
+                              winrt::Windows::ApplicationModel::Activation::IActivatedEventArgs const&) {
+            CoreWindow::GetForCurrentThread().Activate();
+            m_activated = true;
+            StartupLog("Window activated");
+        });
         CoreApplication::Suspending([](IInspectable const&, SuspendingEventArgs const& args) {
             auto deferral = args.SuspendingOperation().GetDeferral();
             deferral.Complete();
@@ -171,7 +201,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
         }
     }
 
-    void SetWindow(CoreWindow const& window) {
+    void StartGame(CoreWindow const& window) {
         auto display = DisplayInformation::GetForCurrentView();
         float dpiScale = static_cast<float>(display.RawPixelsPerViewPixel());
         if (dpiScale <= 0.0f) {
@@ -186,6 +216,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
         std::string localFolder = ToUtf8(ApplicationData::Current().LocalFolder().Path());
         std::string installedLocation = ToUtf8(Package::Current().InstalledLocation().Path());
 
+        StartupLog("Rust init begin");
         m_app = horizon_uwp_init_with_assets(
             winrt::get_abi(window),
             width,
@@ -196,8 +227,14 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
             reinterpret_cast<const std::uint8_t*>(installedLocation.data()),
             installedLocation.size());
 
-        m_audio.Start();
+        StartupLog(m_app ? "Rust init returned" : "Rust init failed");
+        if (m_app) {
+            StartupLog(m_audio.Start() ? "Audio started" : "Audio unavailable");
+        }
+    }
 
+    void SetWindow(CoreWindow const& window) try {
+        StartupLog("SetWindow");
         window.SizeChanged([this](CoreWindow const&, WindowSizeChangedEventArgs const& args) {
             if (!m_app) {
                 return;
@@ -272,15 +309,25 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
         });
 
         window.Closed([this](CoreWindow const&, CoreWindowEventArgs const&) {
+            StartupLog("CoreWindow closed");
             m_closed = true;
         });
+    } catch (...) {
+        StartupLog("SetWindow exception", false, winrt::to_hresult());
+        throw;
     }
 
-    void Run() {
+    void Run() try {
+        StartupLog("Run");
         auto window = CoreWindow::GetForCurrentThread();
-        window.Activate();
-
         auto dispatcher = window.Dispatcher();
+        // Dispatch activation before loading resources and compiling shaders.
+        while (!m_activated && !m_closed) {
+            dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessOneAndAllPending);
+        }
+        if (m_closed) return;
+        StartGame(window);
+        bool firstTick = true;
         while (!m_closed) {
             if (m_visible) {
                 dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
@@ -318,8 +365,13 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
                     } else {
                         horizon_uwp_gamepad_state(m_app, false, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
                     }
+                    if (firstTick) StartupLog("First tick begin");
                     if (!horizon_uwp_tick_and_render(m_app)) {
+                        StartupLog("Rust requested exit");
                         m_closed = true;
+                    } else if (firstTick) {
+                        StartupLog("First tick returned");
+                        firstTick = false;
                     }
                 } else {
                     // Init failed (see the log in LocalFolder): do not spin a
@@ -331,15 +383,22 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
             }
         }
+    } catch (...) {
+        StartupLog("Run exception", false, winrt::to_hresult());
+        throw;
     }
 };
 
 } // namespace
 
 int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    // The CoreApplication UI thread must be STA; the default MTA here makes
-    // CoreApplication::Run fail with RPC_E_CHANGED_MODE at startup.
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
-    CoreApplication::Run(make<App>());
+    // CoreApplication sets up the view thread and its WinRT apartment.
+    try {
+        CoreApplication::Run(make<App>());
+        StartupLog("CoreApplication::Run returned");
+    } catch (...) {
+        StartupLog("CoreApplication::Run exception", false, winrt::to_hresult());
+        throw;
+    }
     return 0;
 }

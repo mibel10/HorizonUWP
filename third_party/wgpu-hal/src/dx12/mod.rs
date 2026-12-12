@@ -619,6 +619,7 @@ struct SwapChain {
 }
 
 enum SurfaceTarget {
+    CoreWindow(windows::core::IUnknown),
     /// Borrowed, lifetime externally managed
     WndHandle(Foundation::HWND),
     /// `handle` is borrowed, lifetime externally managed
@@ -1578,6 +1579,17 @@ impl crate::Surface for Surface {
                                 )
                         }
                     }
+                    SurfaceTarget::CoreWindow(ref window) => {
+                        profiling::scope!("IDXGIFactory2::CreateSwapChainForCoreWindow");
+                        unsafe {
+                            self.factory.CreateSwapChainForCoreWindow(
+                                &device.present_queue,
+                                window,
+                                &desc,
+                                None,
+                            )
+                        }
+                    }
                     SurfaceTarget::WndHandle(hwnd) => {
                         profiling::scope!("IDXGIFactory2::CreateSwapChainForHwnd");
                         unsafe {
@@ -1598,7 +1610,9 @@ impl crate::Surface for Surface {
                 })?;
 
                 match &self.target {
-                    SurfaceTarget::WndHandle(_) | SurfaceTarget::SurfaceHandle(_) => {}
+                    SurfaceTarget::CoreWindow(_)
+                    | SurfaceTarget::WndHandle(_)
+                    | SurfaceTarget::SurfaceHandle(_) => {}
                     SurfaceTarget::VisualFromWndHandle {
                         handle,
                         dcomp_state,
@@ -1680,7 +1694,8 @@ impl crate::Surface for Surface {
                 }
                 .into_device_result("MakeWindowAssociation")?;
             }
-            SurfaceTarget::Visual(_)
+            SurfaceTarget::CoreWindow(_)
+            | SurfaceTarget::Visual(_)
             | SurfaceTarget::VisualFromWndHandle { .. }
             | SurfaceTarget::SurfaceHandle(_)
             | SurfaceTarget::SwapChainPanel(_) => {}

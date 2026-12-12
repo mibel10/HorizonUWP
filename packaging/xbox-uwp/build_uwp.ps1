@@ -73,12 +73,33 @@ if ($PackageAppx) {
         Export-Certificate -Cert $Cert -FilePath $CerPath | Out-Null
     }
     $SignTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-    $Msix = Get-ChildItem (Join-Path $ScriptDir "AppPackages") -Recurse -Filter "*.msix" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($SignTool -and $Msix) {
-        & $SignTool sign /fd SHA256 /a /f $PfxPath /p $CertPwd $Msix.FullName
-        if ($LASTEXITCODE -ne 0) {
-            throw "signtool failed with exit code $LASTEXITCODE"
-        }
-        Write-Host "Signed MSIX ready: $($Msix.FullName)"
+    $Manifest = [xml](Get-Content -Raw (Join-Path $ScriptDir "Package.appxmanifest"))
+    $Version = $Manifest.Package.Identity.Version
+    $Msix = Get-ChildItem (Join-Path $ScriptDir "AppPackages") -Recurse -Filter "HorizonUWP_${Version}_x64.msix" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $SignTool -or -not $Msix) {
+        throw "Missing signtool or HorizonUWP x64 MSIX for version $Version."
     }
+
+    # Check the actual payload, including builds made outside Visual Studio.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $Archive = [System.IO.Compression.ZipFile]::OpenRead($Msix.FullName)
+    try {
+        foreach ($Name in @("AppxManifest.xml", "HorizonUWP.exe", "d3dcompiler_47.dll")) {
+            $Entry = $Archive.GetEntry($Name)
+            if (-not $Entry -or $Entry.Length -eq 0) {
+                throw "Missing or empty MSIX entry: $Name"
+            }
+        }
+        if (-not $Archive.GetEntry("Assets/horizon-26.3/horizon-resources.json")) {
+            Write-Warning "No bundled resources. Upload the prepared tree to LocalState/horizon-26.3 with Device Portal before playing."
+        }
+    } finally {
+        $Archive.Dispose()
+    }
+
+    & $SignTool sign /fd SHA256 /a /f $PfxPath /p $CertPwd $Msix.FullName
+    if ($LASTEXITCODE -ne 0) {
+        throw "signtool failed with exit code $LASTEXITCODE"
+    }
+    Write-Host "Signed MSIX ready: $($Msix.FullName)"
 }

@@ -277,7 +277,11 @@ pub unsafe extern "C" fn horizon_uwp_tick_and_render(app: *mut HorizonApp) -> bo
         return false;
     }
     let app = unsafe { &mut *app };
-    app.host.tick_and_render()
+    let running = app.host.tick_and_render();
+    if !running {
+        horizon_client::logging::flush();
+    }
+    running
 }
 
 /// Tear down and free the `HorizonApp` instance.

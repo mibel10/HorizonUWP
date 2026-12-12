@@ -49,12 +49,12 @@ impl EventLoopCtl for UwpLoopCtl {
 /// 3. Fallback `<LocalFolder>/horizon-26.3`
 pub fn resolve_resources_dir(local_folder: &Path, installed_location: Option<&Path>) -> PathBuf {
     let local_res = local_folder.join("horizon-26.3");
-    if local_res.exists() {
+    if local_res.join("horizon-resources.json").is_file() {
         return local_res;
     }
     if let Some(installed) = installed_location {
         let bundled = installed.join("Assets").join("horizon-26.3");
-        if bundled.exists() {
+        if bundled.join("horizon-resources.json").is_file() {
             return bundled;
         }
     }
@@ -138,7 +138,7 @@ pub struct UwpHost {
     resources_dir: PathBuf,
     saves_dir: PathBuf,
     app: Option<App>,
-    fallback_renderer: Option<Renderer>,
+    fallback_renderer: Option<(Renderer, HudAtlas, String)>,
     pending_keys: Vec<(KeyCode, bool)>,
     /// CoreWindow pointer events queued from the C++ host between frames:
     /// (kind, x, y, buttons) in physical pixels; kind 3 is the wheel, whose
@@ -179,6 +179,7 @@ impl UwpHost {
             );
         });
 
+        logging::flush();
         super::install_native_hooks();
         horizon_threads::put_helpers_behind();
         horizon_threads::favour_current();
@@ -187,42 +188,37 @@ impl UwpHost {
         let size = render_window.inner_size();
         let started = Instant::now();
 
-        let (app, fallback_renderer) = if resources_dir.join("horizon-resources.json").is_file() {
-            match Self::start_loading(&render_window, &resources_dir, [size.width, size.height], started) {
-                Ok(loading) => (Some(App::Loading(Box::new(loading))), None),
-                Err(error) => {
-                    log::error!("Horizon UWP: failed to start loader: {error}");
-                    let boot = HudAtlas::boot();
-                    let r = loading_renderer(
-                        render_window.clone(),
-                        false,
-                        Some(&boot),
-                        None,
-                        None,
-                        GraphicsApi::Dx12,
-                    )
-                    .ok();
-                    (None, r)
-                }
-            }
+        let loading = if resources_dir.join("horizon-resources.json").is_file() {
+            Self::start_loading(&render_window, &resources_dir, [size.width, size.height], started)
+                .map_err(|err| format!("Failed to start loader: {err}"))
         } else {
-            log::error!(
-                "Horizon UWP: missing horizon-resources.json in {}",
-                resources_dir.display()
-            );
-            let boot = HudAtlas::boot();
-            let r = loading_renderer(
-                render_window.clone(),
-                false,
-                Some(&boot),
-                None,
-                None,
-                GraphicsApi::Dx12,
-            )
-            .ok();
-            (None, r)
+            Err(String::from(
+                "Missing horizon-resources.json. Upload prepared files to LocalState/horizon-26.3.",
+            ))
+        };
+        let (app, fallback_renderer) = match loading {
+            Ok(loading) => (Some(App::Loading(Box::new(loading))), None),
+            Err(message) => {
+                log::error!("Horizon UWP: {message} Resources: {}", resources_dir.display());
+                logging::flush();
+                let boot = HudAtlas::boot();
+                let renderer = loading_renderer(
+                    render_window.clone(),
+                    false,
+                    Some(&boot),
+                    None,
+                    None,
+                    GraphicsApi::Dx12,
+                )
+                .inspect_err(|err| {
+                    log::error!("Horizon UWP: fallback renderer failed: {err}");
+                    logging::flush();
+                })?;
+                (None, Some((renderer, boot, message)))
+            }
         };
 
+        logging::flush();
         Ok(Self {
             render_window,
             local_folder,
@@ -275,6 +271,8 @@ impl UwpHost {
             startup_menu::spawn_loader(&options, &settings, resources_dir, started, &progress)?;
         let menu = startup_menu::StartupMenu::new(&options, None)?;
         let boot = HudAtlas::boot();
+        log::info!("Horizon UWP: creating DX12 loading renderer");
+        logging::flush();
         let renderer = loading_renderer(
             render_window.clone(),
             false,
@@ -347,7 +345,7 @@ impl UwpHost {
                 }
             }
             None => {
-                if let Some(renderer) = &mut self.fallback_renderer {
+                if let Some((renderer, _, _)) = &mut self.fallback_renderer {
                     renderer.resize(w, h);
                 }
             }
@@ -501,13 +499,14 @@ impl UwpHost {
                     split.host.idle(&self.ctl);
                 }
             }
-        } else if let Some(renderer) = &mut self.fallback_renderer {
+        } else if let Some((renderer, boot, message)) = &mut self.fallback_renderer {
             for (code, pressed) in keys {
                 if pressed && code == KeyCode::Escape {
                     self.ctl.exit();
                 }
             }
-            let batch = HudBatch::new([renderer.config.width, renderer.config.height]);
+            let mut batch = HudBatch::new([renderer.config.width, renderer.config.height]);
+            horizon_client::ui_theme::draw_boot(boot, &mut batch, std::slice::from_ref(message));
             let frame = loading_frame(&batch);
             if let Err(error) = renderer.render(&frame) {
                 log::warn!("Horizon UWP: render error: {error}");
@@ -522,5 +521,27 @@ impl UwpHost {
             split.host.shut_down();
         }
         self.ctl.exit();
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::resolve_resources_dir;
+    use std::fs;
+
+    #[test]
+    fn partial_portal_upload_does_not_hide_bundled_resources() {
+        let root = std::env::temp_dir().join(format!("horizon-uwp-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let local = root.join("horizon-26.3");
+        let bundled = root.join("Assets/horizon-26.3");
+        fs::create_dir_all(&bundled).unwrap();
+        fs::create_dir(&local).unwrap();
+        assert_eq!(resolve_resources_dir(&root, None), local);
+        fs::write(bundled.join("horizon-resources.json"), "{}").unwrap();
+        assert_eq!(resolve_resources_dir(&root, Some(&root)), bundled);
+        fs::write(local.join("horizon-resources.json"), "{}").unwrap();
+        assert_eq!(resolve_resources_dir(&root, Some(&root)), local);
+        fs::remove_dir_all(root).unwrap();
     }
 }
